@@ -392,6 +392,18 @@ class TestOpenFgaClient(IsolatedAsyncioTestCase):
             )
 
     @patch.object(rest.RESTClientObject, "request")
+    async def test_delete_store_with_malformed_store_id_option(self, mock_request):
+        """a store_id in the options that is not a valid ULID is rejected"""
+        configuration = self.configuration
+        configuration.store_id = store_id
+        async with OpenFgaClient(configuration) as api_client:
+            with self.assertRaises(FgaValidationException):
+                await api_client.delete_store(
+                    options={"store_id": "01JD9Z1F6Y0XWAGKM9KYQ8GXMC#suffix"}
+                )
+            mock_request.assert_not_called()
+
+    @patch.object(rest.RESTClientObject, "request")
     async def test_delete_store(self, mock_request):
         """Test case for delete_store
 

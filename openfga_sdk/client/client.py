@@ -306,7 +306,8 @@ class OpenFgaClient:
         self, options: dict[str, int | str | dict[str, int | str]] | None = None
     ):
         """
-        Get the store info in the system. Store id is from the configuration.
+        Get the store info in the system. Store id is from the configuration,
+        unless `store_id` is set in the options.
         :param header(options) - Custom headers to send alongside the request
         :param retryParams(options) - Override the retry parameters for this request
         :param retryParams.maxRetry(options) - Override the max number of retries on each API request
@@ -322,7 +323,8 @@ class OpenFgaClient:
         self, options: dict[str, int | str | dict[str, int | str]] | None = None
     ):
         """
-        Delete the store from the system. Store id is from the configuration.
+        Delete the store from the system. Store id is from the configuration,
+        unless `store_id` is set in the options.
         :param header(options) - Custom headers to send alongside the request
         :param retryParams(options) - Override the retry parameters for this request
         :param retryParams.maxRetry(options) - Override the max number of retries on each API request

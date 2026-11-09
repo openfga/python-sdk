@@ -22,6 +22,7 @@ from openfga_sdk.sync.api_client import ApiClient
 from openfga_sdk.sync.oauth2 import OAuth2Client
 from openfga_sdk.telemetry import Telemetry
 from openfga_sdk.telemetry.attributes import TelemetryAttribute, TelemetryAttributes
+from openfga_sdk.validation import is_well_formed_ulid_string
 
 
 class OpenFgaApi:
@@ -81,6 +82,10 @@ class OpenFgaApi:
         """
         store_id = (options or {}).get("_store_id")
         if store_id:
+            if not is_well_formed_ulid_string(store_id):
+                raise FgaValidationException(
+                    f"store_id ('{store_id}') is not in a valid ulid format"
+                )
             return store_id
         return self.api_client._get_store_id()
 
