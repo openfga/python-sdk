@@ -3,12 +3,12 @@ In-memory cache of authorization models for the sync client, used by BatchCheck'
 `merge_equivalent_checks` option. Calls for the same model share one in-flight read.
 """
 
+import copy
 import threading
 
 from concurrent.futures import Future
 
 from openfga_sdk.client._batch_check_merge import (
-    TokenWatch,
     log_model_read_failure,
     model_read_kwargs,
 )
@@ -91,17 +91,44 @@ class ModelCache(ModelCacheBase):
         options: dict[str, int | str | dict[str, int | str]] | None,
     ) -> ModelAliases:
         """
-        Read the model and work out its aliases. The read is never retried. If it fails
-        because the SDK couldn't get an access token, the error is a TokenRequestFailed.
+        Read the model and work out its aliases. The read is never retried. If the SDK
+        can't get an access token for it, the error is a TokenRequestFailed.
         """
-        token = TokenWatch(api._oauth2_client)
         try:
-            response = api.read_authorization_model(
+            response = _model_reader(api).read_authorization_model(
                 authorization_model_id, **model_read_kwargs(options)
             )
             return ModelAliases(response.authorization_model)
+        except TokenRequestFailed:
+            raise
         except Exception as error:
-            if token.token_request_failed():
-                raise TokenRequestFailed(error) from error
             log_model_read_failure(error, store_id, authorization_model_id)
             raise
+
+
+class _TokenRequests:
+    """
+    Gets access tokens with an OAuth2 client, and raises a TokenRequestFailed if it
+    can't, so the failure isn't mistaken for a failed model read.
+    """
+
+    def __init__(self, oauth2_client) -> None:
+        self._oauth2_client = oauth2_client
+
+    def get_authentication_header(self, client):
+        try:
+            return self._oauth2_client.get_authentication_header(client)
+        except Exception as error:
+            raise TokenRequestFailed(error) from error
+
+
+def _model_reader(api: OpenFgaApi) -> OpenFgaApi:
+    """
+    Return a copy of `api` that gets its access token through _TokenRequests. It shares
+    the OAuth2 client, and so the token, with `api`.
+    """
+    if api._oauth2_client is None:
+        return api
+    reader = copy.copy(api)
+    reader._oauth2_client = _TokenRequests(api._oauth2_client)
+    return reader

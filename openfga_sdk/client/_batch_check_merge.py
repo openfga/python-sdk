@@ -38,24 +38,6 @@ def model_read_kwargs(
     return kwargs
 
 
-class TokenWatch:
-    """
-    Tells whether a failed request failed because the SDK couldn't get an access token
-    for it. A request first gets a new token if there's none or the cached one is close
-    to expiring, and a successful token request always replaces the cached token. So if
-    the token was due for renewal before the request, and is the same one after it
-    failed, the token request is what failed.
-    """
-
-    def __init__(self, oauth2_client) -> None:
-        self._oauth2_client = oauth2_client
-        self._renewing = oauth2_client is not None and not oauth2_client._token_valid()
-        self._token = oauth2_client._token_state if self._renewing else None
-
-    def token_request_failed(self) -> bool:
-        return self._renewing and self._oauth2_client._token_state is self._token
-
-
 def log_model_read_failure(
     error: Exception, store_id: str, authorization_model_id: str
 ) -> None:

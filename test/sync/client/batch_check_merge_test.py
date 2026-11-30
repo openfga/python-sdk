@@ -1,6 +1,8 @@
 import json
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from datetime import datetime
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -20,6 +22,7 @@ from openfga_sdk.exceptions import (
     ValidationException,
 )
 from openfga_sdk.sync import rest
+from openfga_sdk.sync.api_client import ApiClient
 from openfga_sdk.sync.client.client import OpenFgaClient
 from openfga_sdk.telemetry.attributes import TelemetryAttributes
 from openfga_sdk.telemetry.metrics import TelemetryMetrics
@@ -72,6 +75,23 @@ def short_lived_tokens_then_rate_limited(count):
 
 def no_token_issued():
     return mock_response("{}")
+
+
+def token_due_for_renewal_when_used(client):
+    """
+    Make the client's token due for renewal right when a request gets it, as if it got
+    there just after any earlier check.
+    """
+    oauth2_client = client._api._oauth2_client
+    update_params_for_auth = ApiClient.update_params_for_auth
+
+    def renewal_due(api_client, *args, **kwargs):
+        oauth2_client._token_state = replace(
+            oauth2_client._token_state, expiry_time=datetime.now()
+        )
+        return update_params_for_auth(api_client, *args, **kwargs)
+
+    return patch.object(ApiClient, "update_params_for_auth", renewal_due)
 
 
 class FakeServer:
@@ -503,6 +523,37 @@ class TestSyncBatchCheckMergeEquivalentChecks(TestCase):
                 self.assertEqual(server.model_reads, 1)
                 self.assertEqual(response.checks_sent, 2)
 
+        mock_fallback.assert_not_called()
+
+    @patch.object(TelemetryMetrics, "batchCheckMergeFallback")
+    @patch.object(rest.RESTClientObject, "request")
+    def test_fails_like_the_option_off_when_the_token_is_due_just_before_the_read(
+        self, mock_request, mock_fallback
+    ):
+        token_requests = []
+        for merge in [False, True]:
+            server = FakeServer()
+            mock_request.side_effect = server
+
+            with OpenFgaClient(token_configuration()) as client:
+                client.batch_check(ClientBatchCheckRequest(checks=checks()))
+                server.token = rate_limited
+
+                with token_due_for_renewal_when_used(client):
+                    with self.assertNoLogs(
+                        "openfga_sdk.client._batch_check_merge", "WARNING"
+                    ):
+                        with self.assertRaises(RateLimitExceededError):
+                            client.batch_check(
+                                ClientBatchCheckRequest(checks=checks()),
+                                options={"merge_equivalent_checks": merge},
+                            )
+
+            self.assertEqual(server.model_reads, 0)
+            self.assertEqual(len(server.sent), 1)
+            token_requests.append(server.token_requests)
+
+        self.assertEqual(token_requests[1], token_requests[0])
         mock_fallback.assert_not_called()
 
     @patch.object(TelemetryMetrics, "batchCheckMergeFallback")
