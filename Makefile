@@ -1,7 +1,7 @@
 .PHONY: sync test lint fmt fix check doc update-equivalent-checks-cases
 
 # openfga/language commit to copy the shared equivalent-checks cases from
-LANGUAGE_REF ?= b7cc548b50e1479dc4db38d208bd735653446d62
+LANGUAGE_REF ?= 41f78349717678d97aade591cf12c78541fae77f
 
 # Install/update dependencies
 sync:
