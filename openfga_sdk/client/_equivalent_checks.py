@@ -317,8 +317,21 @@ class _ResolvedRelation:
     Where a relation ends after following its aliases.
 
     The relations that end at the same final relation form a tree, with each relation
-    under the one it aliases. `start` and `end` number the relation in a walk of that
-    tree, so the relations under it, and only those, have a `start` in [start, end).
+    under the one it aliases. A depth-first walk of the tree gives each relation a
+    `start` when the walk reaches it, and an `end` when the walk has finished
+    everything under it. So the relations under a relation, and only those, have a
+    `start` in its [start, end).
+
+    For example, with `define owner: [user]`, `define writer: owner`,
+    `define admin: owner` and `define member: writer`, the walk gives:
+
+        owner          [0, 4)
+            admin      [1, 2)
+            writer     [2, 4)
+                member [3, 4)
+
+    Following member's aliases reaches writer, because 2 <= 3 < 4, and owner, because
+    0 <= 3 < 4. It doesn't reach admin, because 3 isn't in [1, 2).
     """
 
     final: str
@@ -337,14 +350,25 @@ def _resolve_aliases(
 ) -> dict[str, _ResolvedRelation | None]:
     """
     Follow the aliases of every relation of a type. A relation is None if its chain
-    points to a missing relation or loops. Each relation is visited a fixed number of
-    times and nothing recurses, so a long chain can't make this slow or run out of stack.
+    points to a missing relation or loops.
+
+    It works in two steps:
+
+    1. Find each relation's final relation. Each chain is followed only until it
+       reaches a relation whose final relation is already known, so every relation is
+       followed once, whatever order the relations are in.
+    2. Walk each final relation's tree of aliases to number it, as described in
+       `_ResolvedRelation`. Relations whose chain is broken aren't in any tree.
+
+    Each relation is visited a fixed number of times and nothing recurses, so a long
+    chain can't make this slow or run out of stack.
     """
     targets = {
         relation: _alias_target(rewrite) for relation, rewrite in relations.items()
     }
 
-    # Follow each chain until it reaches a relation that's already been followed.
+    # Step 1: follow each chain until it reaches a relation that's already been
+    # followed, then give every relation on the way the same final relation.
     finals: dict[str, str | None] = {}
     for relation in relations:
         path: set[str] = set()
@@ -361,11 +385,15 @@ def _resolve_aliases(
         for step in path:
             finals[step] = final
 
+    # The aliases of each relation, leaving out broken chains.
     aliased_by: dict[str, list[str]] = {}
     for relation, target in targets.items():
         if target is not None and finals[relation] is not None:
             aliased_by.setdefault(target, []).append(relation)
 
+    # Step 2: walk each tree depth-first from its final relation to set each
+    # relation's [start, end). A relation stays on the stack until everything under
+    # it is done, so it's seen twice: first to set its start, then its end.
     resolved: dict[str, _ResolvedRelation | None] = dict.fromkeys(relations)
     starts: dict[str, int] = {}
     position = 0
@@ -376,6 +404,7 @@ def _resolve_aliases(
         while stack:
             relation = stack[-1]
             if relation in starts:
+                # Everything under it is done.
                 stack.pop()
                 resolved[relation] = _ResolvedRelation(
                     final, starts[relation], position

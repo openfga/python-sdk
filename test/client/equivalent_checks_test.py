@@ -331,6 +331,85 @@ def test_a_long_alias_chain_is_resolved():
     ]
 
 
+def alias(relation):
+    return Userset(computed_userset=ObjectRelation(object="", relation=relation))
+
+
+# Aliases are listed before the relations they point to, and there are two trees and a
+# broken chain in the same type.
+#   define member: writer
+#   define writer: owner
+#   define admin: owner
+#   define owner: [user]
+#   define can_edit: editor
+#   define editor: [user]
+#   define via_stale: stale
+#   define stale: removed (missing)
+ALIAS_TREES = ModelAliases(
+    AuthorizationModel(
+        id="01GXSA8YR785C4FYS3C0RTG7B1",
+        schema_version="1.1",
+        type_definitions=[
+            TypeDefinition(type="user"),
+            TypeDefinition(
+                type="document",
+                relations={
+                    "member": alias("writer"),
+                    "writer": alias("owner"),
+                    "admin": alias("owner"),
+                    "owner": Userset(this={}),
+                    "can_edit": alias("editor"),
+                    "editor": Userset(this={}),
+                    "via_stale": alias("stale"),
+                    "stale": alias("removed"),
+                },
+            ),
+        ],
+    )
+)
+
+
+@pytest.mark.parametrize(
+    "user, relation, final",
+    [
+        ("user:anne", "member", "owner"),
+        ("user:anne", "can_edit", "editor"),
+        ("document:1#admin", "writer", "owner"),
+        ("document:1#admin", "member", "owner"),
+        ("document:1#member", "writer", "owner"),
+        ("document:1#writer", "member", None),
+        ("document:1#writer", "writer", None),
+        ("document:1#owner", "admin", None),
+        ("document:1#editor", "member", "owner"),
+        ("document:1#member", "can_edit", "editor"),
+        ("user:anne", "via_stale", None),
+        ("user:anne", "stale", None),
+        ("document:1#stale", "member", "owner"),
+    ],
+    ids=[
+        "alias-listed-before-its-target",
+        "second-tree",
+        "userset-on-a-sibling-branch",
+        "userset-on-a-sibling-branch-of-a-chain",
+        "userset-under-the-relation-checked",
+        "userset-in-the-chain",
+        "userset-is-the-relation-checked",
+        "userset-is-the-final-relation",
+        "userset-in-another-tree",
+        "check-in-another-tree",
+        "alias-of-a-broken-chain",
+        "broken-chain",
+        "userset-on-a-broken-chain",
+    ],
+)
+def test_final_relation_with_several_alias_trees(user, relation, final):
+    item = ClientBatchCheckItem(
+        user=user, relation=relation, object="document:1", correlation_id="a"
+    )
+
+    assert ALIAS_TREES.final_relation(item) == final
+
+
 def test_model_aliases_rejects_an_empty_model():
     with pytest.raises(ValueError, match="The authorization model response is empty"):
         ModelAliases(None)
