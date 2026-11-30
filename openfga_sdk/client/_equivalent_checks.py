@@ -116,14 +116,13 @@ class ModelAliases:
         if model is None:
             raise ValueError("The authorization model response is empty")
 
-        # type -> relation -> (final relation, every relation in the chain), or None
-        # if the chain points to a missing relation or loops.
-        self._types: dict[str, dict[str, tuple[str, frozenset[str]] | None]] = {}
+        # type -> relation -> where it ends, or None if its chain points to a missing
+        # relation or loops.
+        self._types: dict[str, dict[str, _ResolvedRelation | None]] = {}
         for type_definition in model.type_definitions or []:
-            relations = type_definition.relations or {}
-            self._types[type_definition.type] = {
-                relation: _resolved_chain(relations, relation) for relation in relations
-            }
+            self._types[type_definition.type] = _resolve_aliases(
+                type_definition.relations or {}
+            )
 
     def final_relation(self, check: ClientBatchCheckItem) -> str | None:
         """
@@ -151,14 +150,13 @@ class ModelAliases:
         resolved = relations[check.relation]
         if resolved is None:
             return None
-        final_relation, chain = resolved
 
         # The server says a userset always has its own relation on its own object, at
         # every step of a chain, so a merged check could get a different answer.
         if (
             userset_separator
             and (user_type, user_id) == (object_type, object_id)
-            and user_relation in chain
+            and resolved.passes_through(relations[user_relation])
         ):
             return None
 
@@ -170,7 +168,7 @@ class ModelAliases:
         if len(set(tuple_keys)) != len(tuple_keys):
             return None
 
-        return final_relation
+        return resolved.final
 
 
 def resolve(
@@ -313,33 +311,81 @@ def _alias_target(rewrite: Userset | None) -> str | None:
     return target.relation
 
 
-def _alias_chain(relations: dict[str, Userset], relation: str) -> list[str] | None:
+@dataclass(frozen=True)
+class _ResolvedRelation:
     """
-    Follow aliases from `relation`. Return every relation on the way, ending at the final
-    relation, or None if the chain points to a missing relation or loops.
+    Where a relation ends after following its aliases.
+
+    The relations that end at the same final relation form a tree, with each relation
+    under the one it aliases. `start` and `end` number the relation in a walk of that
+    tree, so the relations under it, and only those, have a `start` in [start, end).
     """
-    chain = [relation]
-    while True:
-        if chain[-1] not in relations:
-            return None
 
-        target = _alias_target(relations[chain[-1]])
-        if target is None:
-            return chain
+    final: str
+    start: int
+    end: int
 
-        if target in chain:
-            return None
-
-        chain.append(target)
+    def passes_through(self, other: "_ResolvedRelation | None") -> bool:
+        """
+        Return whether following this relation's aliases reaches `other`.
+        """
+        return other is not None and other.start <= self.start < other.end
 
 
-def _resolved_chain(
-    relations: dict[str, Userset], relation: str
-) -> tuple[str, frozenset[str]] | None:
-    chain = _alias_chain(relations, relation)
-    if chain is None:
-        return None
-    return chain[-1], frozenset(chain)
+def _resolve_aliases(
+    relations: dict[str, Userset],
+) -> dict[str, _ResolvedRelation | None]:
+    """
+    Follow the aliases of every relation of a type. A relation is None if its chain
+    points to a missing relation or loops. Each relation is visited a fixed number of
+    times and nothing recurses, so a long chain can't make this slow or run out of stack.
+    """
+    targets = {
+        relation: _alias_target(rewrite) for relation, rewrite in relations.items()
+    }
+
+    # Follow each chain until it reaches a relation that's already been followed.
+    finals: dict[str, str | None] = {}
+    for relation in relations:
+        path: set[str] = set()
+        current = relation
+        while current not in finals:
+            if current not in relations or current in path:
+                break
+            path.add(current)
+            if targets[current] is None:
+                finals[current] = current
+                break
+            current = targets[current]
+        final = finals.get(current)
+        for step in path:
+            finals[step] = final
+
+    aliased_by: dict[str, list[str]] = {}
+    for relation, target in targets.items():
+        if target is not None and finals[relation] is not None:
+            aliased_by.setdefault(target, []).append(relation)
+
+    resolved: dict[str, _ResolvedRelation | None] = dict.fromkeys(relations)
+    starts: dict[str, int] = {}
+    position = 0
+    for final in relations:
+        if finals[final] != final:
+            continue
+        stack = [final]
+        while stack:
+            relation = stack[-1]
+            if relation in starts:
+                stack.pop()
+                resolved[relation] = _ResolvedRelation(
+                    final, starts[relation], position
+                )
+            else:
+                starts[relation] = position
+                position += 1
+                stack.extend(aliased_by.get(relation, []))
+
+    return resolved
 
 
 def _context_key(context) -> tuple:

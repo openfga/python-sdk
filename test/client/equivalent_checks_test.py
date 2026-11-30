@@ -288,6 +288,49 @@ def test_rewrites_that_only_look_like_aliases_are_not_merged(can_view):
     assert sent(groups) == [("a", "viewer", ["a"]), ("b", "can_view", ["b"])]
 
 
+def test_a_long_alias_chain_is_resolved():
+    # r0 -> r1 -> ... -> r4999, deeper than Python's recursion limit.
+    length = 5000
+    relations = {
+        f"r{i}": Userset(
+            computed_userset=ObjectRelation(object="", relation=f"r{i + 1}")
+        )
+        for i in range(length - 1)
+    }
+    relations[f"r{length - 1}"] = Userset(this={})
+    model = AuthorizationModel(
+        id="01GXSA8YR785C4FYS3C0RTG7B1",
+        schema_version="1.1",
+        type_definitions=[
+            TypeDefinition(type="user"),
+            TypeDefinition(type="document", relations=relations),
+        ],
+    )
+
+    def userset_check(correlation_id, user_relation, relation):
+        return ClientBatchCheckItem(
+            user=f"document:1#{user_relation}",
+            relation=relation,
+            object="document:1",
+            correlation_id=correlation_id,
+        )
+
+    groups = resolve(
+        ModelAliases(model),
+        [
+            check("a", relation="r0"),
+            userset_check("b", "r2500", "r0"),
+            userset_check("c", "r0", "r2500"),
+        ],
+    )
+
+    assert sent(groups) == [
+        ("a", "r4999", ["a"]),
+        ("b", "r0", ["b"]),
+        ("c", "r4999", ["c"]),
+    ]
+
+
 def test_model_aliases_rejects_an_empty_model():
     with pytest.raises(ValueError, match="The authorization model response is empty"):
         ModelAliases(None)
