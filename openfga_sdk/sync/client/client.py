@@ -5,19 +5,12 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from typing import Any
 
-from openfga_sdk.client._batch_check_merge import (
-    TokenWatch,
-    checks_to_send,
-    log_model_read_failure,
-    model_read_kwargs,
-)
+from openfga_sdk.client._batch_check_merge import checks_to_send
 from openfga_sdk.client._equivalent_checks import (
-    ModelAliases,
     expand,
     merge_enabled,
     prepare_checks,
 )
-from openfga_sdk.client._model_cache_base import ModelLookup, TokenRequestFailed
 from openfga_sdk.client.configuration import ClientConfiguration
 from openfga_sdk.client.models.assertion import ClientAssertion
 from openfga_sdk.client.models.batch_check_item import (
@@ -927,8 +920,8 @@ class OpenFgaClient:
         if not checks:
             return ClientBatchCheckResponse([], checks_sent=0)
 
-        lookup = self._read_and_cache_model_aliases(
-            store_id, authorization_model_id, options
+        lookup = self._model_cache.get(
+            self._api, store_id, authorization_model_id, options
         )
         groups = checks_to_send(
             self._api_client, store_id, authorization_model_id, lookup, checks
@@ -949,34 +942,6 @@ class OpenFgaClient:
         return ClientBatchCheckResponse(
             expand(checks, groups, results), checks_sent=len(groups)
         )
-
-    def _read_and_cache_model_aliases(
-        self,
-        store_id: str,
-        authorization_model_id: str,
-        options: dict[str, int | str | dict[str, int | str]] | None = None,
-    ) -> ModelLookup:
-        """
-        Read an authorization model through the client's model cache, and work out its
-        aliases for merge_equivalent_checks. The read is never retried. If it fails
-        because the SDK couldn't get an access token, the error is a TokenRequestFailed.
-        :param header(options) - Custom headers to send alongside the request
-        """
-
-        def load():
-            token = TokenWatch(self._api._oauth2_client)
-            try:
-                response = self._api.read_authorization_model(
-                    authorization_model_id, **model_read_kwargs(options)
-                )
-                return ModelAliases(response.authorization_model)
-            except Exception as error:
-                if token.token_request_failed():
-                    raise TokenRequestFailed(error) from error
-                log_model_read_failure(error, store_id, authorization_model_id)
-                raise
-
-        return self._model_cache.get((store_id, authorization_model_id), load)
 
     def expand(
         self,

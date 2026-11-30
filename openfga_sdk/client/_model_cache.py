@@ -5,13 +5,18 @@ In-memory cache of authorization models for the async client, used by BatchCheck
 
 import asyncio
 
-from collections.abc import Awaitable, Callable
-
+from openfga_sdk.api.open_fga_api import OpenFgaApi
+from openfga_sdk.client._batch_check_merge import (
+    TokenWatch,
+    log_model_read_failure,
+    model_read_kwargs,
+)
 from openfga_sdk.client._equivalent_checks import ModelAliases
 from openfga_sdk.client._model_cache_base import (
     ModelCacheBase,
     ModelCacheKey,
     ModelLookup,
+    TokenRequestFailed,
 )
 
 
@@ -26,16 +31,24 @@ class AsyncModelCache(ModelCacheBase):
 
     async def get(
         self,
-        key: ModelCacheKey,
-        load: Callable[[], Awaitable[ModelAliases]],
+        api: OpenFgaApi,
+        store_id: str,
+        authorization_model_id: str,
+        options: dict[str, int | str | dict[str, int | str]] | None = None,
     ) -> ModelLookup:
+        """
+        Return the aliases of an authorization model, reading the model with `api` if
+        it isn't cached. If the read fails, the lookup has its error.
+        :param header(options) - Custom headers to send alongside the model read
+        """
+        key = (store_id, authorization_model_id)
         cached = self._cached(key)
         if cached is not None:
             return cached
 
         task = self._loading.get(key)
         if task is None:
-            task = asyncio.ensure_future(self._load(key, load))
+            task = asyncio.ensure_future(self._load(key, api, options))
             task.add_done_callback(_retrieve_exception)
             # An eager task can finish before it's registered, so don't keep a done one.
             if not task.done():
@@ -62,15 +75,39 @@ class AsyncModelCache(ModelCacheBase):
     async def _load(
         self,
         key: ModelCacheKey,
-        load: Callable[[], Awaitable[ModelAliases]],
+        api: OpenFgaApi,
+        options: dict[str, int | str | dict[str, int | str]] | None,
     ) -> ModelAliases:
         try:
-            aliases = await load()
+            aliases = await self._read(api, *key, options)
             self._store(key, aliases)
             return aliases
         finally:
             if self._loading.get(key) is asyncio.current_task():
                 del self._loading[key]
+
+    async def _read(
+        self,
+        api: OpenFgaApi,
+        store_id: str,
+        authorization_model_id: str,
+        options: dict[str, int | str | dict[str, int | str]] | None,
+    ) -> ModelAliases:
+        """
+        Read the model and work out its aliases. The read is never retried. If it fails
+        because the SDK couldn't get an access token, the error is a TokenRequestFailed.
+        """
+        token = TokenWatch(api._oauth2_client)
+        try:
+            response = await api.read_authorization_model(
+                authorization_model_id, **model_read_kwargs(options)
+            )
+            return ModelAliases(response.authorization_model)
+        except Exception as error:
+            if token.token_request_failed():
+                raise TokenRequestFailed(error) from error
+            log_model_read_failure(error, store_id, authorization_model_id)
+            raise
 
 
 def _retrieve_exception(task: asyncio.Task) -> None:

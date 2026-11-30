@@ -13,29 +13,39 @@ from openfga_sdk.exceptions import (
 from openfga_sdk.sync.client._model_cache import ModelCache
 
 
+API = object()
 KEY = ("store", "model")
+
+
+def cache_reading(read, **kwargs):
+    """
+    A cache that reads models with read(store_id, authorization_model_id), not the API.
+    """
+    cache = ModelCache(**kwargs)
+    cache._read = lambda api, store_id, model_id, options: read(store_id, model_id)
+    return cache
 
 
 class TestModelCache(TestCase):
     def test_threads_share_one_read_and_later_lookups_hit(self):
-        cache = ModelCache()
         started = threading.Event()
         release = threading.Event()
         reads = 0
 
-        def load():
+        def read(*_):
             nonlocal reads
             reads += 1
             started.set()
             release.wait()
             return "model"
 
+        cache = cache_reading(read)
         results = []
-        owner = threading.Thread(target=lambda: results.append(cache.get(KEY, load)))
+        owner = threading.Thread(target=lambda: results.append(cache.get(API, *KEY)))
         owner.start()
         started.wait()
         waiters = [
-            threading.Thread(target=lambda: results.append(cache.get(KEY, load)))
+            threading.Thread(target=lambda: results.append(cache.get(API, *KEY)))
             for _ in range(3)
         ]
         for waiter in waiters:
@@ -46,7 +56,7 @@ class TestModelCache(TestCase):
 
         self.assertEqual(reads, 1)
         self.assertEqual([r.aliases for r in results], ["model"] * 4)
-        self.assertTrue(cache.get(KEY, load).hit)
+        self.assertTrue(cache.get(API, *KEY).hit)
 
     def test_a_failed_read_is_not_cached(self):
         for error in [
@@ -58,49 +68,46 @@ class TestModelCache(TestCase):
             TimeoutError(),
         ]:
             with self.subTest(error=type(error).__name__):
-                cache = ModelCache()
                 reads = 0
 
-                def load():
+                def read(*_):
                     nonlocal reads
                     reads += 1
                     raise error
 
-                self.assertIs(cache.get(KEY, load).error, error)
-                self.assertIs(cache.get(KEY, load).error, error)
+                cache = cache_reading(read)
+                self.assertIs(cache.get(API, *KEY).error, error)
+                self.assertIs(cache.get(API, *KEY).error, error)
                 self.assertEqual(reads, 2)
 
     def test_drops_the_least_recently_used_model(self):
-        cache = ModelCache(max_models=2)
+        cache = cache_reading(lambda store, model: f"{store}/{model}", max_models=2)
 
-        def get(key):
-            return cache.get(key, lambda: f"model-{key}")
+        cache.get(API, "a", "1")
+        cache.get(API, "b", "1")
+        self.assertTrue(cache.get(API, "a", "1").hit)
+        cache.get(API, "c", "1")
 
-        get("a")
-        get("b")
-        self.assertTrue(get("a").hit)
-        get("c")
-
-        self.assertTrue(get("a").hit)
-        self.assertFalse(get("b").hit)
+        self.assertTrue(cache.get(API, "a", "1").hit)
+        self.assertFalse(cache.get(API, "b", "1").hit)
 
     def test_threads_waiting_on_a_failed_read_get_its_error(self):
-        cache = ModelCache()
         started = threading.Event()
         release = threading.Event()
         error = RuntimeError("forbidden")
 
-        def load():
+        def read(*_):
             started.set()
             release.wait()
             raise error
 
+        cache = cache_reading(read)
         results = []
-        owner = threading.Thread(target=lambda: results.append(cache.get(KEY, load)))
+        owner = threading.Thread(target=lambda: results.append(cache.get(API, *KEY)))
         owner.start()
         started.wait()
         waiters = [
-            threading.Thread(target=lambda: results.append(cache.get(KEY, load)))
+            threading.Thread(target=lambda: results.append(cache.get(API, *KEY)))
             for _ in range(3)
         ]
         for waiter in waiters:
@@ -113,28 +120,34 @@ class TestModelCache(TestCase):
         self.assertEqual([r.error for r in results], [error] * 4)
 
     def test_an_interrupted_read_is_not_cached(self):
-        cache = ModelCache()
+        interrupt = True
 
-        def interrupt():
-            raise KeyboardInterrupt()
+        def read(*_):
+            if interrupt:
+                raise KeyboardInterrupt()
+            return "model"
 
+        cache = cache_reading(read)
         with self.assertRaises(KeyboardInterrupt):
-            cache.get(KEY, interrupt)
+            cache.get(API, *KEY)
 
-        self.assertEqual(cache.get(KEY, lambda: "model").aliases, "model")
+        interrupt = False
+        self.assertEqual(cache.get(API, *KEY).aliases, "model")
 
     def test_keys_on_both_the_store_and_the_model(self):
-        cache = ModelCache()
         reads = []
+        errors = {("c", "1"): RateLimitExceededError(status=429)}
 
-        def get(store, model, error=None):
-            def load():
-                reads.append((store, model))
-                if error is not None:
-                    raise error
-                return f"{store}/{model}"
+        def read(store, model):
+            reads.append((store, model))
+            if (store, model) in errors:
+                raise errors[(store, model)]
+            return f"{store}/{model}"
 
-            return cache.get((store, model), load)
+        cache = cache_reading(read)
+
+        def get(store, model):
+            return cache.get(API, store, model)
 
         self.assertEqual(get("a", "1").aliases, "a/1")
         self.assertEqual(get("b", "1").aliases, "b/1")
@@ -144,7 +157,7 @@ class TestModelCache(TestCase):
         self.assertTrue(get("a", "2").hit)
         self.assertEqual(reads, [("a", "1"), ("b", "1"), ("a", "2")])
 
-        get("c", "1", RateLimitExceededError(status=429))
+        get("c", "1")
         self.assertEqual(get("d", "1").aliases, "d/1")
         self.assertEqual(get("c", "2").aliases, "c/2")
         self.assertEqual(reads[3:], [("c", "1"), ("d", "1"), ("c", "2")])

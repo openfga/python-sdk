@@ -1,7 +1,7 @@
 """
 Steps of a BatchCheck call with `merge_equivalent_checks` on that are the same in the
-async and sync clients. The clients only read the model and send the checks. Not part
-of the public API.
+async and sync clients. The model caches read the model, and the clients send the
+checks. Not part of the public API.
 """
 
 import logging

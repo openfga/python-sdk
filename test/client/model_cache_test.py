@@ -16,22 +16,32 @@ from openfga_sdk.exceptions import (
 )
 
 
+API = object()
 KEY = ("store", "model")
+
+
+def cache_reading(read, **kwargs):
+    """
+    A cache that reads models with read(store_id, authorization_model_id), not the API.
+    """
+    cache = AsyncModelCache(**kwargs)
+    cache._read = lambda api, store_id, model_id, options: read(store_id, model_id)
+    return cache
 
 
 class TestAsyncModelCache(IsolatedAsyncioTestCase):
     async def test_parallel_lookups_share_one_read_and_later_lookups_hit(self):
-        cache = AsyncModelCache()
         release = asyncio.Event()
         reads = 0
 
-        async def load():
+        async def read(*_):
             nonlocal reads
             reads += 1
             await release.wait()
             return "model"
 
-        lookups = [asyncio.ensure_future(cache.get(KEY, load)) for _ in range(3)]
+        cache = cache_reading(read)
+        lookups = [asyncio.ensure_future(cache.get(API, *KEY)) for _ in range(3)]
         await asyncio.sleep(0)
         release.set()
         results = await asyncio.gather(*lookups)
@@ -39,21 +49,21 @@ class TestAsyncModelCache(IsolatedAsyncioTestCase):
         self.assertEqual(reads, 1)
         self.assertEqual([(r.aliases, r.hit) for r in results], [("model", False)] * 3)
 
-        later = await cache.get(KEY, load)
+        later = await cache.get(API, *KEY)
         self.assertEqual((later.aliases, later.hit, reads), ("model", True, 1))
 
     async def test_a_failed_read_is_not_cached(self):
-        cache = AsyncModelCache()
         reads = 0
         error = RateLimitExceededError(status=429)
 
-        async def load():
+        async def read(*_):
             nonlocal reads
             reads += 1
             raise error
 
-        first = await cache.get(KEY, load)
-        second = await cache.get(KEY, load)
+        cache = cache_reading(read)
+        first = await cache.get(API, *KEY)
+        second = await cache.get(API, *KEY)
 
         self.assertIs(first.error, error)
         self.assertIs(second.error, error)
@@ -63,47 +73,44 @@ class TestAsyncModelCache(IsolatedAsyncioTestCase):
     @skipIf(sys.version_info < (3, 12), "eager tasks need Python 3.12+")
     async def test_retries_a_failed_read_that_finished_eagerly(self):
         asyncio.get_running_loop().set_task_factory(asyncio.eager_task_factory)
-        cache = AsyncModelCache()
         reads = 0
 
-        async def load():
+        async def read(*_):
             nonlocal reads
             reads += 1
             raise RuntimeError("forbidden")
 
-        await cache.get(KEY, load)
+        cache = cache_reading(read)
+        await cache.get(API, *KEY)
         self.assertEqual(cache._loading, {})
 
-        await cache.get(KEY, load)
+        await cache.get(API, *KEY)
         self.assertEqual(reads, 2)
 
     async def test_drops_the_least_recently_used_model(self):
-        cache = AsyncModelCache(max_models=2)
+        async def read(store, model):
+            return f"{store}/{model}"
 
-        async def load_for(key):
-            async def load():
-                return f"model-{key}"
+        cache = cache_reading(read, max_models=2)
 
-            return await cache.get(key, load)
+        await cache.get(API, "a", "1")
+        await cache.get(API, "b", "1")
+        self.assertTrue((await cache.get(API, "a", "1")).hit)
+        await cache.get(API, "c", "1")
 
-        await load_for("a")
-        await load_for("b")
-        self.assertTrue((await load_for("a")).hit)
-        await load_for("c")
-
-        self.assertTrue((await load_for("a")).hit)
-        self.assertFalse((await load_for("b")).hit)
+        self.assertTrue((await cache.get(API, "a", "1")).hit)
+        self.assertFalse((await cache.get(API, "b", "1")).hit)
 
     async def test_a_cancelled_caller_does_not_cancel_the_shared_read(self):
-        cache = AsyncModelCache()
         release = asyncio.Event()
 
-        async def load():
+        async def read(*_):
             await release.wait()
             return "model"
 
-        cancelled = asyncio.ensure_future(cache.get(KEY, load))
-        waiting = asyncio.ensure_future(cache.get(KEY, load))
+        cache = cache_reading(read)
+        cancelled = asyncio.ensure_future(cache.get(API, *KEY))
+        waiting = asyncio.ensure_future(cache.get(API, *KEY))
         await asyncio.sleep(0)
         cancelled.cancel()
         release.set()
@@ -113,37 +120,40 @@ class TestAsyncModelCache(IsolatedAsyncioTestCase):
             await cancelled
 
     async def test_close_cancels_in_flight_reads_without_caching_them(self):
-        cache = AsyncModelCache()
         started = asyncio.Event()
+        hang = True
 
-        async def hang():
-            started.set()
-            await asyncio.Event().wait()
+        async def read(*_):
+            if hang:
+                started.set()
+                await asyncio.Event().wait()
+            return "model"
 
-        lookup = asyncio.ensure_future(cache.get(KEY, hang))
+        cache = cache_reading(read)
+        lookup = asyncio.ensure_future(cache.get(API, *KEY))
         await started.wait()
         await cache.close()
 
         with self.assertRaises(asyncio.CancelledError):
             await lookup
 
-        async def load():
-            return "model"
-
-        self.assertEqual((await cache.get(KEY, load)).aliases, "model")
+        hang = False
+        self.assertEqual((await cache.get(API, *KEY)).aliases, "model")
 
     async def test_keys_on_both_the_store_and_the_model(self):
-        cache = AsyncModelCache()
         reads = []
+        errors = {("c", "1"): RateLimitExceededError(status=429)}
 
-        async def get(store, model, error=None):
-            async def load():
-                reads.append((store, model))
-                if error is not None:
-                    raise error
-                return f"{store}/{model}"
+        async def read(store, model):
+            reads.append((store, model))
+            if (store, model) in errors:
+                raise errors[(store, model)]
+            return f"{store}/{model}"
 
-            return await cache.get((store, model), load)
+        cache = cache_reading(read)
+
+        async def get(store, model):
+            return await cache.get(API, store, model)
 
         self.assertEqual((await get("a", "1")).aliases, "a/1")
         self.assertEqual((await get("b", "1")).aliases, "b/1")
@@ -153,7 +163,7 @@ class TestAsyncModelCache(IsolatedAsyncioTestCase):
         self.assertTrue((await get("a", "2")).hit)
         self.assertEqual(reads, [("a", "1"), ("b", "1"), ("a", "2")])
 
-        await get("c", "1", RateLimitExceededError(status=429))
+        await get("c", "1")
         self.assertEqual((await get("d", "1")).aliases, "d/1")
         self.assertEqual((await get("c", "2")).aliases, "c/2")
         self.assertEqual(reads[3:], [("c", "1"), ("d", "1"), ("c", "2")])
