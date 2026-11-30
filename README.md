@@ -984,7 +984,7 @@ response = await fga_client.batch_check(ClientBatchCheckRequest(checks=checks), 
 # response.checks_sent is how many checks were sent to the server
 ```
 
-The option is off by default, and nothing changes while it is off. Leaving it out or setting it to `None` keeps it off. Any other value that isn't a bool, like `"true"`, fails with a validation error.
+The option is off by default. Leaving it out or setting it to `None` keeps it off. Any other value that isn't a bool, like `"true"`, fails with a validation error.
 
 To find aliases, the SDK reads the authorization model the first time it needs it and keeps it in memory, so create the client once and reuse it. Each client keeps up to 32 models and drops the least recently used one. The call fails before any check is sent when:
 
