@@ -543,10 +543,18 @@ class ApiClient:
 
         if type(klass) is str:
             if klass.startswith("list["):
+                if not isinstance(data, list):
+                    raise FgaValidationException(
+                        f"Invalid response type for `{klass}`: expected a list, got {type(data).__name__}"
+                    )
                 sub_kls = re.match(r"list\[(.*)\]", klass).group(1)
                 return [self.__deserialize(sub_data, sub_kls) for sub_data in data]
 
             if klass.startswith("dict["):
+                if not isinstance(data, dict):
+                    raise FgaValidationException(
+                        f"Invalid response type for `{klass}`: expected a dict, got {type(data).__name__}"
+                    )
                 sub_kls = re.match(r"dict\[([^,]*), (.*)\]", klass).group(2)
                 return {k: self.__deserialize(v, sub_kls) for k, v in data.items()}
 
@@ -851,19 +859,24 @@ class ApiClient:
             raise ApiValueError("Authentication token must be in `query` or `header`")
 
     def __deserialize_primitive(self, data, klass):
-        """Deserializes string to primitive type.
+        """Deserialize a JSON primitive without coercing it to another type."""
+        valid = False
+        if klass is bool:
+            valid = type(data) is bool
+        elif klass is int:
+            valid = type(data) is int
+        elif klass is float:
+            valid = type(data) is int or type(data) is float
+        elif klass is str:
+            valid = type(data) is str
+        elif klass is bytes:
+            valid = type(data) is bytes or type(data) is str
 
-        :param data: str.
-        :param klass: class literal.
-
-        :return: int, long, float, str, bool.
-        """
-        try:
-            return klass(data)
-        except UnicodeEncodeError:
-            return str(data)
-        except TypeError:
-            return data
+        if not valid:
+            raise FgaValidationException(
+                f"Invalid response type: expected `{klass.__name__}`, got `{type(data).__name__}`"
+            )
+        return klass(data) if klass is not bytes or type(data) is bytes else data
 
     def __deserialize_object(self, value):
         """Return an original value.
@@ -878,6 +891,10 @@ class ApiClient:
         :param string: str.
         :return: date.
         """
+        if not isinstance(string, str):
+            raise FgaValidationException(
+                f"Invalid response type: expected `str`, got `{type(string).__name__}`"
+            )
         try:
             return parse(string).date()
         except ImportError:
@@ -895,6 +912,10 @@ class ApiClient:
         :param string: str.
         :return: datetime.
         """
+        if not isinstance(string, str):
+            raise FgaValidationException(
+                f"Invalid response type: expected `str`, got `{type(string).__name__}`"
+            )
         try:
             return parse(string)
         except ImportError:
@@ -922,12 +943,13 @@ class ApiClient:
         if not klass.openapi_types and has_discriminator is False:
             return data
 
+        if not isinstance(data, dict):
+            raise FgaValidationException(
+                f"Invalid response type for `{klass.__name__}`: expected a dict, got {type(data).__name__}"
+            )
+
         kwargs = {}
-        if (
-            data is not None
-            and klass.openapi_types is not None
-            and isinstance(data, list | dict)
-        ):
+        if data is not None and klass.openapi_types is not None:
             for attr, attr_type in klass.openapi_types.items():
                 if klass.attribute_map[attr] in data:
                     value = data[klass.attribute_map[attr]]
