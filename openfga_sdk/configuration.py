@@ -665,6 +665,11 @@ class Configuration:
                     f"timeout_millisec not within reasonable range (0,60000), {self._timeout_millisec}"
                 )
 
+        if not isinstance(self.follow_redirects, bool):
+            raise FgaValidationException(
+                f"follow_redirects must be a bool, got {type(self.follow_redirects).__name__}"
+            )
+
         if self._headers is not None:
             for key, value in self._headers.items():
                 if not isinstance(key, str):

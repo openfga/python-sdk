@@ -203,3 +203,68 @@ def test_telemetry_tolerates_non_mapping_error_body():
         exc.body = body
         attrs = TelemetryAttributes.fromResponse(response=exc)
         assert attrs[TelemetryAttributes.http_response_status_code] == 302
+
+
+def _make_binary_redirect_server():
+    class Handler(BaseHTTPRequestHandler):
+        def _respond(self):
+            body = b"\xff\xfe\x80 moved"
+            self.send_response(302)
+            self.send_header("Location", "/elsewhere")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_GET = do_POST = _respond
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+@pytest.mark.asyncio
+async def test_async_api_call_redirect_with_binary_body_raises_api_exception():
+    from openfga_sdk.client import OpenFgaClient
+
+    server = _make_binary_redirect_server()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    client = OpenFgaClient(ClientConfiguration(api_url=url, follow_redirects=False))
+    try:
+        with pytest.raises(ApiException) as err:
+            await client.list_stores()
+        assert err.value.status == 302
+    finally:
+        await client.close()
+        server.shutdown()
+
+
+def test_sync_api_call_redirect_with_binary_body_raises_api_exception():
+    from openfga_sdk.sync import OpenFgaClient
+
+    server = _make_binary_redirect_server()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    client = OpenFgaClient(ClientConfiguration(api_url=url, follow_redirects=False))
+    try:
+        with pytest.raises(ApiException) as err:
+            client.list_stores()
+        assert err.value.status == 302
+    finally:
+        client.close()
+        server.shutdown()
+
+
+@pytest.mark.parametrize("value", [0, 1, None, "false", "true"])
+def test_follow_redirects_must_be_a_bool(value):
+    from openfga_sdk.exceptions import FgaValidationException
+
+    config = Configuration(api_url="http://127.0.0.1", follow_redirects=value)
+    with pytest.raises(FgaValidationException):
+        config.is_valid()
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_follow_redirects_accepts_a_bool(value):
+    Configuration(api_url="http://127.0.0.1", follow_redirects=value).is_valid()
