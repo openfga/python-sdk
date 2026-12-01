@@ -14,6 +14,8 @@ from openfga_sdk.exceptions import ServiceException
 from openfga_sdk.rest import RESTClientObject as AsyncRESTClientObject
 from openfga_sdk.sync.api_client import ApiClient as SyncApiClient
 from openfga_sdk.sync.open_fga_api import OpenFgaApi as SyncOpenFgaApi
+from openfga_sdk.telemetry.attributes import TelemetryAttributes
+from openfga_sdk.telemetry.metrics import TelemetryMetrics
 
 
 CALL_ARGS = {"response_types_map": {}, "_return_http_data_only": True}
@@ -33,6 +35,18 @@ exhausted_cases = pytest.mark.parametrize(
         pytest.param(RetryParams(max_retry=0), 1, id="retries-disabled-per-call"),
     ],
 )
+
+
+@pytest.fixture
+def request_metric_attributes(monkeypatch):
+    """The attributes of every request metric recorded."""
+    records = []
+
+    def request(self, attributes, configuration=None):
+        records.append(dict(attributes))
+
+    monkeypatch.setattr(TelemetryMetrics, "request", request)
+    return records
 
 
 def make_configuration(url, **kwargs):
@@ -216,3 +230,36 @@ def test_sync_token_request_uses_client_retry_params(server, sleeps):
             SyncOpenFgaApi(client).list_stores()
 
     assert server.requests == ["POST", "POST"]
+
+
+@pytest.mark.asyncio
+async def test_async_attempt_metrics_carry_status_and_error_type(
+    server, sleeps, request_metric_attributes
+):
+    server.actions.extend(["503", "drop"])
+    async with AsyncApiClient(make_configuration(server.url)) as client:
+        with pytest.raises(aiohttp.ServerDisconnectedError):
+            await client.call_api("/check", "POST", **CALL_ARGS)
+
+    assert len(request_metric_attributes) == 2
+    first, second = request_metric_attributes
+    assert first[TelemetryAttributes.http_response_status_code] == 503
+    assert first[TelemetryAttributes.error_type] == "503"
+    assert second[TelemetryAttributes.error_type].endswith("ServerDisconnectedError")
+    assert TelemetryAttributes.http_response_status_code not in second
+
+
+def test_sync_attempt_metrics_carry_status_and_error_type(
+    server, sleeps, request_metric_attributes
+):
+    server.actions.extend(["503", "drop"])
+    with SyncApiClient(make_configuration(server.url)) as client:
+        with pytest.raises(urllib3.exceptions.ProtocolError):
+            client.call_api("/check", "POST", **CALL_ARGS)
+
+    assert len(request_metric_attributes) == 2
+    first, second = request_metric_attributes
+    assert first[TelemetryAttributes.http_response_status_code] == 503
+    assert first[TelemetryAttributes.error_type] == "503"
+    assert second[TelemetryAttributes.error_type].endswith("ProtocolError")
+    assert TelemetryAttributes.http_response_status_code not in second

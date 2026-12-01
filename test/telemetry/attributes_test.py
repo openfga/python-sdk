@@ -7,6 +7,7 @@ import pytest
 from urllib3 import HTTPResponse
 
 from openfga_sdk.credentials import CredentialConfiguration, Credentials
+from openfga_sdk.exceptions import ApiException
 from openfga_sdk.models.batch_check_request import BatchCheckRequest
 from openfga_sdk.models.check_request import CheckRequest
 from openfga_sdk.rest import RESTResponse
@@ -181,3 +182,31 @@ def test_from_body_with_other_body(telemetry_attributes):
     attributes = telemetry_attributes.fromBody(body=body)
 
     assert attributes == {}
+
+
+def test_from_response_with_api_exception_status(telemetry_attributes):
+    response = ApiException(status=503, reason="Service Unavailable")
+    response.body = b"{}"
+
+    attributes = telemetry_attributes.fromResponse(response=response)
+
+    assert attributes[TelemetryAttributes.http_response_status_code] == 503
+    assert attributes[TelemetryAttributes.error_type] == "503"
+
+
+def test_from_response_with_error_clears_response_attributes(telemetry_attributes):
+    attributes = {
+        TelemetryAttributes.http_response_status_code: 503,
+        TelemetryAttributes.fga_client_response_model_id: "model_123",
+        TelemetryAttributes.http_server_request_duration: "50",
+    }
+
+    result = telemetry_attributes.fromResponse(
+        attributes=attributes,
+        error=ValueError("failed"),
+    )
+
+    assert result[TelemetryAttributes.error_type] == "ValueError"
+    assert TelemetryAttributes.http_response_status_code not in result
+    assert TelemetryAttributes.fga_client_response_model_id not in result
+    assert TelemetryAttributes.http_server_request_duration not in result

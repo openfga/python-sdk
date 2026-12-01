@@ -23,6 +23,7 @@ class TelemetryMetricConfiguration:
         fga_client_request_store_id: bool | None = None,
         fga_client_response_model_id: bool | None = None,
         fga_client_user: bool | None = None,
+        error_type: bool | None = None,
         http_client_request_duration: bool | None = None,
         http_host: bool | None = None,
         http_request_method: bool | None = None,
@@ -44,6 +45,7 @@ class TelemetryMetricConfiguration:
         :param fga_client_request_store_id: The `fga-client.request.store_id` attribute includes the store ID that was sent as part of the request, if any.
         :param fga_client_response_model_id: The `fga-client.response.model_id` attribute includes the authorization model ID that the FGA server used.
         :param fga_client_user: The `fga-client.user` attribute includes the user associated with the request, if any.
+        :param error_type: The `error.type` attribute includes the type of error that ended a request without a response.
         :param http_client_request_duration: The `http.client.request.duration` attribute includes the duration of the request from the client's perspective.
         :param http_host: The `http.host` attribute includes the host name of the request.
         :param http_request_method: The `http.request.method` attribute includes the HTTP method of the request.
@@ -93,6 +95,9 @@ class TelemetryMetricConfiguration:
 
         if fga_client_user is not None:
             self._state[TelemetryAttributes.fga_client_user] = fga_client_user
+
+        if error_type is not None:
+            self._state[TelemetryAttributes.error_type] = error_type
 
         if http_client_request_duration is not None:
             self._state[TelemetryAttributes.http_client_request_duration] = (
@@ -275,6 +280,27 @@ class TelemetryMetricConfiguration:
 
         self._valid = None  # Reset the validation state
         self._state[TelemetryAttributes.fga_client_user] = value
+
+    @property
+    def error_type(self) -> bool:
+        """
+        Get the configuration for the `error.type` attribute.
+
+        :return: The configuration for the `error.type` attribute.
+        """
+
+        return self._state[TelemetryAttributes.error_type]
+
+    @error_type.setter
+    def error_type(self, value: bool):
+        """
+        Set the configuration for the `error.type` attribute.
+
+        :param value: The configuration for the `error.type` attribute.
+        """
+
+        self._valid = None  # Reset the validation state
+        self._state[TelemetryAttributes.error_type] = value
 
     @property
     def http_client_request_duration(self) -> bool:
@@ -479,6 +505,7 @@ class TelemetryMetricConfiguration:
             TelemetryAttributes.fga_client_request_store_id: False,
             TelemetryAttributes.fga_client_response_model_id: False,
             TelemetryAttributes.fga_client_user: False,
+            TelemetryAttributes.error_type: False,
             TelemetryAttributes.http_client_request_duration: False,
             TelemetryAttributes.http_host: False,
             TelemetryAttributes.http_request_method: False,
@@ -616,6 +643,7 @@ class TelemetryMetricConfiguration:
             TelemetryAttributes.fga_client_request_store_id: True,
             TelemetryAttributes.fga_client_response_model_id: True,
             TelemetryAttributes.fga_client_user: False,
+            TelemetryAttributes.error_type: True,
             TelemetryAttributes.http_client_request_duration: False,
             TelemetryAttributes.http_host: True,
             TelemetryAttributes.http_request_method: True,
