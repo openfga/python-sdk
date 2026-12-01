@@ -24,6 +24,8 @@ from openfga_sdk.models.check_error import CheckError
 from openfga_sdk.models.userset import Userset
 
 
+# Same rule the server applies to BatchCheckItem.correlation_id:
+# https://github.com/openfga/api/blob/c0650ce2169bcb39a72d73841fb531c200e32248/openfga/v1/openfga_service.proto#L1447
 CORRELATION_ID_PATTERN = re.compile(r"^[\w\d-]{1,36}$", re.ASCII)
 
 _MISSING = ("missing",)
@@ -151,8 +153,11 @@ class ModelAliases:
         if resolved is None:
             return None
 
-        # The server says a userset always has its own relation on its own object, at
-        # every step of a chain, so a merged check could get a different answer.
+        # The legacy Check algorithm says a userset always has its own relation on its
+        # own object, at every step of a chain, so a merged check could get a different
+        # answer. The weighted graph algorithm drops this rule, so this check can go once
+        # supported servers no longer use the legacy one:
+        # https://openfga.dev/blog/weighted-graph-upcoming-changes#5-self-referential-usersets
         if (
             userset_separator
             and (user_type, user_id) == (object_type, object_id)
@@ -161,6 +166,8 @@ class ModelAliases:
             return None
 
         # The server's answer can depend on which of these tuples it reads first.
+        # https://github.com/openfga/openfga/pull/3410 makes the server reject copies
+        # with different conditions, but servers without it still accept them.
         tuple_keys = [
             (contextual_tuple.user, contextual_tuple.relation, contextual_tuple.object)
             for contextual_tuple in check.contextual_tuples or []
@@ -180,22 +187,20 @@ def resolve(
     The result is deterministic: the same model and checks, in the same order, give the
     same groups and IDs. Each group is placed at the position of its first check.
     """
-    finals = [aliases.final_relation(check) for check in checks]
+    checks_with_finals = [(aliases.final_relation(check), check) for check in checks]
 
     # Comparing context and contextual tuples is the slow part, so only do it for checks
     # that share a final relation, user and object with another check.
     shared = Counter(
         (final_relation, check.user, check.object)
-        for final_relation, check in zip(finals, checks, strict=True)
+        for final_relation, check in checks_with_finals
         if final_relation is not None
     )
 
     entries: list[tuple[str, ClientBatchCheckItem | tuple]] = []
     groups: dict[tuple, list[ClientBatchCheckItem]] = {}
 
-    for position, (final_relation, check) in enumerate(
-        zip(finals, checks, strict=True)
-    ):
+    for position, (final_relation, check) in enumerate(checks_with_finals):
         if final_relation is None:
             entries.append(("as_is", check))
             continue

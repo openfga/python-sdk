@@ -993,6 +993,8 @@ To find aliases, the SDK reads the authorization model the first time it needs i
 - the SDK can't get an access token, after retrying as usual. The checks need the same token, so the call would fail with the option off too.
 - the credentials can't read the model (a 401 or 403). If your credentials can only run checks, leave the option off.
 
+Calls running at the same time share one read, sent with the headers of the call that started it. If your calls pass different credentials in `headers`, a call can fail with the 401 or 403 of another call's read.
+
 If reading the model fails for another reason, such as a 429, a 5xx or a timeout, the SDK logs a warning and sends the checks without merging them. It doesn't retry this read, even if you set `retry_params`, so a failed read costs one request. The next call reads the model again.
 
 Compared with leaving the option off, a call:

@@ -41,7 +41,8 @@ class ModelCache(ModelCacheBase):
     ) -> ModelLookup:
         """
         Return the aliases of an authorization model, reading the model with `api` if
-        it isn't cached. If the read fails, the lookup has its error.
+        it isn't cached. If the read fails, the lookup has its error. Calls that overlap
+        share one read, sent with the options of the call that started it.
         :param header(options) - Custom headers to send alongside the model read
         """
         key = (store_id, authorization_model_id)
