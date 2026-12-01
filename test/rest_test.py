@@ -53,6 +53,22 @@ def test_restresponse_getheader():
 
 
 @pytest.mark.asyncio
+async def test_rest_client_passes_trust_env_to_aiohttp(monkeypatch):
+    from openfga_sdk.configuration import Configuration
+
+    session = MagicMock()
+    client_session = MagicMock(return_value=session)
+    monkeypatch.setattr(aiohttp, "ClientSession", client_session)
+
+    configuration = Configuration(api_url="http://example.com")
+    configuration.trust_env = False
+
+    RESTClientObject(configuration=configuration)
+
+    assert client_session.call_args.kwargs["trust_env"] is False
+
+
+@pytest.mark.asyncio
 async def test_build_request_json_body():
     mock_config = MagicMock()
     mock_config.ssl_ca_cert = None
