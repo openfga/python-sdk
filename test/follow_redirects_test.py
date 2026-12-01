@@ -95,3 +95,111 @@ async def test_async_raises_on_redirect_when_disabled(redirect_server):
         assert err.value.status == 302
     finally:
         await client.close()
+
+
+class _Sink:
+    """Records every request that reaches the redirect target."""
+
+    def __init__(self):
+        self.requests = []
+
+
+def _make_token_server(status, sink):
+    class Target(BaseHTTPRequestHandler):
+        def _record(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            sink.requests.append((self.path, self.rfile.read(length)))
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        do_GET = do_POST = _record
+
+        def log_message(self, *args):
+            pass
+
+    target = ThreadingHTTPServer(("127.0.0.1", 0), Target)
+    target_url = f"http://127.0.0.1:{target.server_address[1]}/stolen"
+
+    class Issuer(BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            self.rfile.read(length)
+            self.send_response(status)
+            self.send_header("Location", target_url)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    issuer = ThreadingHTTPServer(("127.0.0.1", 0), Issuer)
+    for server in (target, issuer):
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    return issuer, target
+
+
+def _oauth_config(issuer, config_cls=ClientConfiguration):
+    from openfga_sdk.credentials import CredentialConfiguration, Credentials
+
+    url = f"http://127.0.0.1:{issuer.server_address[1]}"
+    return config_cls(
+        api_url=url,
+        follow_redirects=False,
+        credentials=Credentials(
+            method="client_credentials",
+            configuration=CredentialConfiguration(
+                client_id="id",
+                client_secret="topsecret",
+                api_issuer=url,
+                api_audience="aud",
+            ),
+        ),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [307, 308])
+async def test_async_oauth_token_redirect_not_followed(status):
+    from openfga_sdk.client import OpenFgaClient
+
+    sink = _Sink()
+    issuer, target = _make_token_server(status, sink)
+    client = OpenFgaClient(_oauth_config(issuer))
+    try:
+        with pytest.raises(ApiException) as err:
+            await client.list_stores()
+        assert err.value.status == status
+        assert sink.requests == []
+    finally:
+        await client.close()
+        issuer.shutdown()
+        target.shutdown()
+
+
+@pytest.mark.parametrize("status", [307, 308])
+def test_sync_oauth_token_redirect_not_followed(status):
+    from openfga_sdk.sync import OpenFgaClient
+
+    sink = _Sink()
+    issuer, target = _make_token_server(status, sink)
+    client = OpenFgaClient(_oauth_config(issuer))
+    try:
+        with pytest.raises(ApiException) as err:
+            client.list_stores()
+        assert err.value.status == status
+        assert sink.requests == []
+    finally:
+        client.close()
+        issuer.shutdown()
+        target.shutdown()
+
+
+def test_telemetry_tolerates_non_mapping_error_body():
+    from openfga_sdk.telemetry.attributes import TelemetryAttributes
+
+    for body in ("", "<html>moved</html>", None):
+        exc = ApiException(status=302, reason="Found")
+        exc.body = body
+        attrs = TelemetryAttributes.fromResponse(response=exc)
+        assert attrs[TelemetryAttributes.http_response_status_code] == 302
