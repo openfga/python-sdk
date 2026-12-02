@@ -38,6 +38,9 @@ class TelemetryAttributes:
     fga_client_user: TelemetryAttribute = TelemetryAttribute(
         name="fga-client.user",
     )
+    error_type: TelemetryAttribute = TelemetryAttribute(
+        name="error.type",
+    )
     http_client_request_duration: TelemetryAttribute = TelemetryAttribute(
         name="http.client.request.duration",
         format="int",
@@ -78,6 +81,7 @@ class TelemetryAttributes:
         fga_client_request_store_id,
         fga_client_response_model_id,
         fga_client_user,
+        error_type,
         http_client_request_duration,
         http_host,
         http_request_method,
@@ -277,6 +281,7 @@ class TelemetryAttributes:
         credentials: Credentials | None = None,
         attributes: dict[TelemetryAttribute, str | bool | int | float] | None = None,
         start: float | None = None,
+        error: BaseException | None = None,
     ) -> dict[TelemetryAttribute, str | bool | int | float]:
         response_model_id = None
         response_query_duration = None
@@ -290,13 +295,26 @@ class TelemetryAttributes:
                 (time.time() - start) * 1000
             )
 
+        if error is not None:
+            error_class = type(error)
+            error_name = error_class.__qualname__
+            if error_class.__module__ != "builtins":
+                error_name = f"{error_class.__module__}.{error_name}"
+            _attributes[TelemetryAttributes.error_type] = error_name
+            _attributes.pop(TelemetryAttributes.http_response_status_code, None)
+            _attributes.pop(TelemetryAttributes.fga_client_response_model_id, None)
+            _attributes.pop(TelemetryAttributes.http_server_request_duration, None)
+
         if isinstance(response, ApiException):
             if response.status is not None:
-                _attributes[TelemetryAttributes.http_response_status_code] = int(
-                    response.status
-                )
+                status = int(response.status)
+                _attributes[TelemetryAttributes.http_response_status_code] = status
+                if status >= 400:
+                    _attributes[TelemetryAttributes.error_type] = str(status)
+                else:
+                    _attributes.pop(TelemetryAttributes.error_type, None)
 
-            if response.body is not None:
+            if isinstance(response.body, dict):
                 response_model_id = response.body.get(
                     "openfga-authorization-model-id"
                 ) or response.body.get("openfga_authorization_model_id")
@@ -304,9 +322,12 @@ class TelemetryAttributes:
 
         if response is not None:
             if hasattr(response, "status"):
-                _attributes[TelemetryAttributes.http_response_status_code] = int(
-                    response.status
-                )
+                status = int(response.status)
+                _attributes[TelemetryAttributes.http_response_status_code] = status
+                if status >= 400:
+                    _attributes[TelemetryAttributes.error_type] = str(status)
+                else:
+                    _attributes.pop(TelemetryAttributes.error_type, None)
 
             if hasattr(response, "getheader") and callable(response.getheader):
                 response_model_id = response.getheader("openfga-authorization-model-id")

@@ -292,7 +292,7 @@ class ApiClient:
                 )
             except (RateLimitExceededError, ServiceException) as e:
                 _telemetry_attributes = TelemetryAttributes.fromResponse(
-                    response=e.body.decode("utf-8"),
+                    response=e,
                     credentials=self.configuration.credentials,
                     attributes=_telemetry_attributes,
                     start=start,
@@ -333,11 +333,12 @@ class ApiClient:
                     if isinstance(operation_name, str):
                         e.operation_name = operation_name.lower()
                 raise
-            except rest.NETWORK_ERRORS:
+            except rest.NETWORK_ERRORS as e:
                 _telemetry_attributes = TelemetryAttributes.fromResponse(
                     credentials=self.configuration.credentials,
                     attributes=_telemetry_attributes,
                     start=start,
+                    error=e,
                 )
 
                 self._telemetry.metrics.request(

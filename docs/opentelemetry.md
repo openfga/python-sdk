@@ -39,6 +39,7 @@ If you configure the OpenTelemetry SDK, these metrics will be exported and sent 
 | `fga-client.request.store_id`         | string | Yes                | Store ID that was sent as part of the request                                     |
 | `fga-client.response.model_id`        | string | Yes                | Authorization model ID that the FGA server used                                   |
 | `fga-client.user`                     | string | No                 | User associated with the action of the request for check and list users           |
+| `error.type`                          | string | Yes                | Error class for a failed request: an HTTP status code or exception type           |
 | `http.client.request.duration`        | int    | No                 | Duration for the SDK to complete the request, in milliseconds                     |
 | `http.host`                           | string | Yes                | Host identifier of the origin the request was sent to                             |
 | `http.request.method`                 | string | Yes                | HTTP method for the request                                                       |

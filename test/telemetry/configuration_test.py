@@ -293,7 +293,7 @@ def test_default_telemetry_metric_configuration():
     metric_config = TelemetryMetricConfiguration.getSdkDefaults()
 
     assert isinstance(metric_config, dict)
-    assert len(metric_config) == 16
+    assert len(metric_config) == 17
 
     assert (
         metric_config[TelemetryAttributes.fga_client_request_batch_check_size] is False
@@ -304,6 +304,7 @@ def test_default_telemetry_metric_configuration():
     assert metric_config[TelemetryAttributes.fga_client_request_store_id] is True
     assert metric_config[TelemetryAttributes.fga_client_response_model_id] is True
     assert metric_config[TelemetryAttributes.fga_client_user] is False
+    assert metric_config[TelemetryAttributes.error_type] is True
     assert metric_config[TelemetryAttributes.http_client_request_duration] is False
     assert metric_config[TelemetryAttributes.http_host] is True
     assert metric_config[TelemetryAttributes.http_request_method] is True
