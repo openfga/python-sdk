@@ -268,3 +268,62 @@ def test_follow_redirects_must_be_a_bool(value):
 @pytest.mark.parametrize("value", [True, False])
 def test_follow_redirects_accepts_a_bool(value):
     Configuration(api_url="http://127.0.0.1", follow_redirects=value).is_valid()
+
+
+def _make_binary_status_server(status):
+    class Handler(BaseHTTPRequestHandler):
+        def _respond(self):
+            body = b"\xff\xfe\x80 oops"
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_GET = do_POST = _respond
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [429, 503])
+async def test_async_api_call_error_with_binary_body_raises_service_exception(status):
+    from openfga_sdk.client import OpenFgaClient
+    from openfga_sdk.configuration import RetryParams
+    from openfga_sdk.exceptions import RateLimitExceededError, ServiceException
+
+    server = _make_binary_status_server(status)
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    client = OpenFgaClient(
+        ClientConfiguration(api_url=url, retry_params=RetryParams(max_retry=0))
+    )
+    try:
+        with pytest.raises((RateLimitExceededError, ServiceException)) as err:
+            await client.list_stores()
+        assert err.value.status == status
+    finally:
+        await client.close()
+        server.shutdown()
+
+
+@pytest.mark.parametrize("status", [429, 503])
+def test_sync_api_call_error_with_binary_body_raises_service_exception(status):
+    from openfga_sdk.client.configuration import ClientConfiguration as CC
+    from openfga_sdk.configuration import RetryParams
+    from openfga_sdk.exceptions import RateLimitExceededError, ServiceException
+    from openfga_sdk.sync import OpenFgaClient
+
+    server = _make_binary_status_server(status)
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    client = OpenFgaClient(CC(api_url=url, retry_params=RetryParams(max_retry=0)))
+    try:
+        with pytest.raises((RateLimitExceededError, ServiceException)) as err:
+            client.list_stores()
+        assert err.value.status == status
+    finally:
+        client.close()
+        server.shutdown()

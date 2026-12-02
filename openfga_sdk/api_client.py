@@ -294,7 +294,7 @@ class ApiClient:
                 )
             except (RateLimitExceededError, ServiceException) as e:
                 _telemetry_attributes = TelemetryAttributes.fromResponse(
-                    response=bytes(e.body or b"").decode("utf-8", errors="replace"),
+                    response=e,
                     credentials=self.configuration.credentials,
                     attributes=_telemetry_attributes,
                     start=start,
