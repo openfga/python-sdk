@@ -57,6 +57,7 @@ from openfga_sdk.models.assertion import Assertion
 from openfga_sdk.models.batch_check_item import BatchCheckItem
 from openfga_sdk.models.batch_check_request import BatchCheckRequest
 from openfga_sdk.models.batch_check_response import BatchCheckResponse
+from openfga_sdk.models.batch_check_single_result import BatchCheckSingleResult
 from openfga_sdk.models.check_request import CheckRequest
 from openfga_sdk.models.contextual_tuple_keys import ContextualTupleKeys
 from openfga_sdk.models.create_store_request import CreateStoreRequest
@@ -819,8 +820,9 @@ class OpenFgaClient:
 
         if merge_enabled(options):
             # Reading the model and sending the checks must use the same model and store.
-            authorization_model_id = self._get_authorization_model_id(options)
-            prepare_checks(body.checks, authorization_model_id)
+            authorization_model_id = prepare_checks(
+                body.checks, self._get_authorization_model_id(options)
+            )
             return self._merged_batch_check(
                 body.checks,
                 self._api_client._get_store_id(),
@@ -855,7 +857,7 @@ class OpenFgaClient:
             for i in range((len(body.checks) + max_batch_size - 1) // max_batch_size)
         ]
 
-        result = []
+        result: list[ClientBatchCheckSingleResponse] = []
 
         def map_response(id, result):
             check = id_to_check[id]
@@ -927,7 +929,7 @@ class OpenFgaClient:
             self._api_client, store_id, authorization_model_id, lookup, checks
         )
 
-        results = {}
+        results: dict[str, BatchCheckSingleResult] = {}
         for response in self._send_batch_checks(
             [
                 [construct_batch_item(group.check) for group in chunk]

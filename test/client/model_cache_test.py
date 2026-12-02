@@ -4,7 +4,7 @@ import sys
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase, TestCase, skipIf
 
-from openfga_sdk.client._model_cache import AsyncModelCache
+from openfga_sdk.client._model_cache import ModelCache
 from openfga_sdk.client._model_cache_base import model_read_fails_call
 from openfga_sdk.exceptions import (
     ForbiddenException,
@@ -24,7 +24,7 @@ def cache_reading(read, **kwargs):
     """
     A cache that reads models with read(store_id, authorization_model_id), not the API.
     """
-    cache = AsyncModelCache(**kwargs)
+    cache = ModelCache(**kwargs)
     cache._read = lambda api, store_id, model_id, options: read(store_id, model_id)
     return cache
 

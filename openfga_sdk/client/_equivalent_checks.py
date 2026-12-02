@@ -64,10 +64,11 @@ def merge_enabled(options: dict | None) -> bool:
 
 def prepare_checks(
     checks: list[ClientBatchCheckItem], authorization_model_id: str | None
-) -> None:
+) -> str:
     """
     Check what merging needs before anything is sent: a model ID, and correlation IDs
     that are valid and unique. Checks without a correlation ID get a generated one.
+    Return the model ID.
     """
     if authorization_model_id is None:
         raise FgaValidationException(
@@ -78,6 +79,7 @@ def prepare_checks(
         if check.correlation_id is None:
             check.correlation_id = str(uuid.uuid4())
     validate_correlation_ids(checks)
+    return authorization_model_id
 
 
 def validate_correlation_ids(checks: list[ClientBatchCheckItem]) -> None:
@@ -197,41 +199,36 @@ def resolve(
         if final_relation is not None
     )
 
-    entries: list[tuple[str, ClientBatchCheckItem | tuple]] = []
+    # Keyed by final relation first, or None for a check sent as is. Groups keep the
+    # order of their first check.
     groups: dict[tuple, list[ClientBatchCheckItem]] = {}
 
     for position, (final_relation, check) in enumerate(checks_with_finals):
-        if final_relation is None:
-            entries.append(("as_is", check))
-            continue
+        key: tuple = (final_relation, position)
+        if final_relation is not None:
+            key = (final_relation, check.user, check.object)
+            if shared[key] > 1:
+                try:
+                    key += (
+                        _context_key(check.context),
+                        _contextual_tuples_key(check.contextual_tuples),
+                    )
+                except _Unmergeable:
+                    # It can't be compared with the others, so it's a group of its own.
+                    key += (_UNCOMPARABLE, position)
 
-        key = (final_relation, check.user, check.object)
-        if shared[key] > 1:
-            try:
-                key += (
-                    _context_key(check.context),
-                    _contextual_tuples_key(check.contextual_tuples),
-                )
-            except _Unmergeable:
-                # It can't be compared with the others, so it's a group of its own.
-                key += (_UNCOMPARABLE, position)
-
-        if key not in groups:
-            groups[key] = []
-            entries.append(("group", key))
-        groups[key].append(check)
+        groups.setdefault(key, []).append(check)
 
     caller_ids = {check.correlation_id for check in checks}
     next_number = 1
     result: list[EquivalentCheckGroup] = []
 
-    for kind, entry in entries:
-        if kind == "as_is":
-            result.append(EquivalentCheckGroup(check=entry, members=[entry]))
+    for key, members in groups.items():
+        first = members[0]
+        if key[0] is None:
+            result.append(EquivalentCheckGroup(check=first, members=members))
             continue
 
-        members = groups[entry]
-        first = members[0]
         if len(members) == 1:
             correlation_id = first.correlation_id
         else:
@@ -244,7 +241,7 @@ def resolve(
             EquivalentCheckGroup(
                 check=ClientBatchCheckItem(
                     user=first.user,
-                    relation=entry[0],
+                    relation=key[0],
                     object=first.object,
                     correlation_id=correlation_id,
                     contextual_tuples=first.contextual_tuples,
@@ -357,53 +354,32 @@ def _resolve_aliases(
     Follow the aliases of every relation of a type. A relation is None if its chain
     points to a missing relation or loops.
 
-    It works in two steps:
+    Each relation that isn't an alias is a final relation. A depth-first walk of its
+    tree of aliases numbers every relation in it, as described in `_ResolvedRelation`.
+    A chain that points to a missing relation or loops never reaches a final relation,
+    so its relations aren't in any tree and stay None.
 
-    1. Find each relation's final relation. Each chain is followed only until it
-       reaches a relation whose final relation is already known, so every relation is
-       followed once, whatever order the relations are in.
-    2. Walk each final relation's tree of aliases to number it, as described in
-       `_ResolvedRelation`. Relations whose chain is broken aren't in any tree.
-
-    Each relation is visited a fixed number of times and nothing recurses, so a long
-    chain can't make this slow or run out of stack.
+    Each relation is visited at most twice and nothing recurses, so a long chain can't
+    make this slow or run out of stack.
     """
     targets = {
         relation: _alias_target(rewrite) for relation, rewrite in relations.items()
     }
 
-    # Step 1: follow each chain until it reaches a relation that's already been
-    # followed, then give every relation on the way the same final relation.
-    finals: dict[str, str | None] = {}
-    for relation in relations:
-        path: set[str] = set()
-        current = relation
-        while current not in finals:
-            if current not in relations or current in path:
-                break
-            path.add(current)
-            if targets[current] is None:
-                finals[current] = current
-                break
-            current = targets[current]
-        final = finals.get(current)
-        for step in path:
-            finals[step] = final
-
-    # The aliases of each relation, leaving out broken chains.
     aliased_by: dict[str, list[str]] = {}
     for relation, target in targets.items():
-        if target is not None and finals[relation] is not None:
+        if target is not None:
             aliased_by.setdefault(target, []).append(relation)
 
-    # Step 2: walk each tree depth-first from its final relation to set each
-    # relation's [start, end). A relation stays on the stack until everything under
-    # it is done, so it's seen twice: first to set its start, then its end.
+    # Walk each tree depth-first from its final relation to set each relation's
+    # [start, end). A relation stays on the stack until everything under it is done,
+    # so it's seen twice: first to set its start, then its end. A relation aliases
+    # only one relation, so no walk reaches a relation twice.
     resolved: dict[str, _ResolvedRelation | None] = dict.fromkeys(relations)
     starts: dict[str, int] = {}
     position = 0
-    for final in relations:
-        if finals[final] != final:
+    for final, target in targets.items():
+        if target is not None:
             continue
         stack = [final]
         while stack:
@@ -439,7 +415,7 @@ def _contextual_tuples_key(contextual_tuples) -> tuple | frozenset:
     items = []
     for contextual_tuple in contextual_tuples:
         condition = contextual_tuple.condition
-        condition_key = _MISSING
+        condition_key: tuple = _MISSING
         if condition is not None:
             condition_key = (condition.name, _context_key(condition.context))
 

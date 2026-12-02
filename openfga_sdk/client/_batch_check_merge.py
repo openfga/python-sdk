@@ -13,46 +13,14 @@ from openfga_sdk.client._equivalent_checks import (
 )
 from openfga_sdk.client._model_cache_base import (
     ModelLookup,
-    TokenRequestFailed,
+    TokenRequestError,
     model_read_fails_call,
 )
 from openfga_sdk.client.models.batch_check_item import ClientBatchCheckItem
-from openfga_sdk.configuration import RetryParams
 from openfga_sdk.telemetry.attributes import TelemetryAttributes
 
 
 logger = logging.getLogger(__name__)
-
-
-def model_read_kwargs(
-    options: dict[str, int | str | dict[str, int | str]] | None = None,
-) -> dict[str, int | str | dict[str, int | str]]:
-    """
-    Return the kwargs for the authorization model read of a BatchCheck call: the
-    call's headers, and no retries. A failed read either fails the call (see
-    model_read_fails_call) or sends the checks unmerged right away.
-    """
-    kwargs = {"_retry_params": RetryParams(max_retry=0)}
-    if options is not None and options.get("headers"):
-        kwargs["_headers"] = options["headers"]
-    return kwargs
-
-
-def log_model_read_failure(
-    error: Exception, store_id: str, authorization_model_id: str
-) -> None:
-    """
-    Warn that the checks go out unmerged, unless the error fails the call.
-    """
-    if model_read_fails_call(error):
-        return
-    logger.warning(
-        "merge_equivalent_checks: couldn't read authorization model %s in store %s (status: %s). "
-        "Sending checks unmerged.",
-        authorization_model_id,
-        store_id,
-        getattr(error, "status", None),
-    )
 
 
 def checks_to_send(
@@ -70,15 +38,16 @@ def checks_to_send(
     metrics.model_cache_lookup(lookup.hit)
 
     if lookup.aliases is None:
-        if model_read_fails_call(lookup.error):
+        error = lookup.error
+        if error is not None and model_read_fails_call(error):
             # BatchCheck would fail too without a token or if the model is missing, and
             # falling back on a 401 or 403 would hide wrong credentials. Fail before
             # sending anything.
-            if isinstance(lookup.error, TokenRequestFailed):
-                raise lookup.error.error
-            raise lookup.error
+            if isinstance(error, TokenRequestError):
+                raise error.error
+            raise error
         groups = unmerged(checks)
-        metrics.fallback(getattr(lookup.error, "status", None))
+        metrics.fallback(getattr(error, "status", None))
     else:
         try:
             groups = resolve(lookup.aliases, checks)

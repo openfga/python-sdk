@@ -3,21 +3,20 @@ In-memory cache of authorization models for the sync client, used by BatchCheck'
 `merge_equivalent_checks` option. Calls for the same model share one in-flight read.
 """
 
-import copy
 import threading
 
 from concurrent.futures import Future
 
-from openfga_sdk.client._batch_check_merge import (
-    log_model_read_failure,
-    model_read_kwargs,
-)
 from openfga_sdk.client._equivalent_checks import ModelAliases
 from openfga_sdk.client._model_cache_base import (
+    MAX_MODELS,
     ModelCacheBase,
     ModelCacheKey,
     ModelLookup,
-    TokenRequestFailed,
+    TokenRequestError,
+    log_model_read_failure,
+    model_read_kwargs,
+    model_reader,
 )
 from openfga_sdk.sync.open_fga_api import OpenFgaApi
 
@@ -27,8 +26,8 @@ class ModelCache(ModelCacheBase):
     Model cache for the sync client. Safe to share across threads.
     """
 
-    def __init__(self, *args, **kwargs) -> None:
-        super().__init__(*args, **kwargs)
+    def __init__(self, max_models: int = MAX_MODELS) -> None:
+        super().__init__(max_models)
         self._lock = threading.Lock()
         self._loading: dict[ModelCacheKey, Future] = {}
 
@@ -53,7 +52,7 @@ class ModelCache(ModelCacheBase):
 
             future = self._loading.get(key)
             owner = future is None
-            if owner:
+            if future is None:
                 future = Future()
                 self._loading[key] = future
 
@@ -93,15 +92,13 @@ class ModelCache(ModelCacheBase):
     ) -> ModelAliases:
         """
         Read the model and work out its aliases. The read is never retried. If the SDK
-        can't get an access token for it, the error is a TokenRequestFailed.
+        can't get an access token for it, the error is a TokenRequestError.
         """
         try:
-            response = _model_reader(api).read_authorization_model(
+            response = model_reader(api, _TokenRequests).read_authorization_model(
                 authorization_model_id, **model_read_kwargs(options)
             )
             return ModelAliases(response.authorization_model)
-        except TokenRequestFailed:
-            raise
         except Exception as error:
             log_model_read_failure(error, store_id, authorization_model_id)
             raise
@@ -109,7 +106,7 @@ class ModelCache(ModelCacheBase):
 
 class _TokenRequests:
     """
-    Gets access tokens with an OAuth2 client, and raises a TokenRequestFailed if it
+    Gets access tokens with an OAuth2 client, and raises a TokenRequestError if it
     can't, so the failure isn't mistaken for a failed model read.
     """
 
@@ -120,16 +117,4 @@ class _TokenRequests:
         try:
             return self._oauth2_client.get_authentication_header(client)
         except Exception as error:
-            raise TokenRequestFailed(error) from error
-
-
-def _model_reader(api: OpenFgaApi) -> OpenFgaApi:
-    """
-    Return a copy of `api` that gets its access token through _TokenRequests. It shares
-    the OAuth2 client, and so the token, with `api`.
-    """
-    if api._oauth2_client is None:
-        return api
-    reader = copy.copy(api)
-    reader._oauth2_client = _TokenRequests(api._oauth2_client)
-    return reader
+            raise TokenRequestError(error) from error

@@ -4,29 +4,28 @@ In-memory cache of authorization models for the async client, used by BatchCheck
 """
 
 import asyncio
-import copy
 
 from openfga_sdk.api.open_fga_api import OpenFgaApi
-from openfga_sdk.client._batch_check_merge import (
-    log_model_read_failure,
-    model_read_kwargs,
-)
 from openfga_sdk.client._equivalent_checks import ModelAliases
 from openfga_sdk.client._model_cache_base import (
+    MAX_MODELS,
     ModelCacheBase,
     ModelCacheKey,
     ModelLookup,
-    TokenRequestFailed,
+    TokenRequestError,
+    log_model_read_failure,
+    model_read_kwargs,
+    model_reader,
 )
 
 
-class AsyncModelCache(ModelCacheBase):
+class ModelCache(ModelCacheBase):
     """
     Model cache for the async client.
     """
 
-    def __init__(self, *args, **kwargs) -> None:
-        super().__init__(*args, **kwargs)
+    def __init__(self, max_models: int = MAX_MODELS) -> None:
+        super().__init__(max_models)
         self._loading: dict[ModelCacheKey, asyncio.Task] = {}
 
     async def get(
@@ -49,7 +48,7 @@ class AsyncModelCache(ModelCacheBase):
 
         task = self._loading.get(key)
         if task is None:
-            task = asyncio.ensure_future(self._load(key, api, options))
+            task = asyncio.create_task(self._load(key, api, options))
             task.add_done_callback(_retrieve_exception)
             # An eager task can finish before it's registered, so don't keep a done one.
             if not task.done():
@@ -58,8 +57,6 @@ class AsyncModelCache(ModelCacheBase):
         # Shielded, so a cancelled caller doesn't cancel the read other callers share.
         try:
             return ModelLookup(aliases=await asyncio.shield(task))
-        except asyncio.CancelledError:
-            raise
         except Exception as error:
             return ModelLookup(error=error)
 
@@ -96,15 +93,13 @@ class AsyncModelCache(ModelCacheBase):
     ) -> ModelAliases:
         """
         Read the model and work out its aliases. The read is never retried. If the SDK
-        can't get an access token for it, the error is a TokenRequestFailed.
+        can't get an access token for it, the error is a TokenRequestError.
         """
         try:
-            response = await _model_reader(api).read_authorization_model(
+            response = await model_reader(api, _TokenRequests).read_authorization_model(
                 authorization_model_id, **model_read_kwargs(options)
             )
             return ModelAliases(response.authorization_model)
-        except TokenRequestFailed:
-            raise
         except Exception as error:
             log_model_read_failure(error, store_id, authorization_model_id)
             raise
@@ -112,7 +107,7 @@ class AsyncModelCache(ModelCacheBase):
 
 class _TokenRequests:
     """
-    Gets access tokens with an OAuth2 client, and raises a TokenRequestFailed if it
+    Gets access tokens with an OAuth2 client, and raises a TokenRequestError if it
     can't, so the failure isn't mistaken for a failed model read.
     """
 
@@ -123,19 +118,7 @@ class _TokenRequests:
         try:
             return await self._oauth2_client.get_authentication_header(client)
         except Exception as error:
-            raise TokenRequestFailed(error) from error
-
-
-def _model_reader(api: OpenFgaApi) -> OpenFgaApi:
-    """
-    Return a copy of `api` that gets its access token through _TokenRequests. It shares
-    the OAuth2 client, and so the token, with `api`.
-    """
-    if api._oauth2_client is None:
-        return api
-    reader = copy.copy(api)
-    reader._oauth2_client = _TokenRequests(api._oauth2_client)
-    return reader
+            raise TokenRequestError(error) from error
 
 
 def _retrieve_exception(task: asyncio.Task) -> None:

@@ -81,12 +81,12 @@ def mock_response(body, status=200):
 
 
 def token_issued():
-    return mock_response(json.dumps({"access_token": "token", "expires_in": 3600}))
+    return json.dumps({"access_token": "token", "expires_in": 3600})
 
 
 def short_lived_token_issued():
     # Expires within the SDK's renewal buffer, so every request gets a new token
-    return mock_response(json.dumps({"access_token": "token", "expires_in": 300}))
+    return json.dumps({"access_token": "token", "expires_in": 300})
 
 
 def short_lived_tokens_then_rate_limited(count):
@@ -95,7 +95,7 @@ def short_lived_tokens_then_rate_limited(count):
 
 
 def no_token_issued():
-    return mock_response("{}")
+    return "{}"
 
 
 def token_due_for_renewal_when_used(client):
@@ -166,6 +166,8 @@ class FakeServer:
     sent.
     """
 
+    respond = staticmethod(mock_response)
+
     def __init__(
         self, model_error=None, answer=None, model_body=None, token=token_issued
     ):
@@ -186,10 +188,10 @@ class FakeServer:
     def __call__(self, method, url, **kwargs):
         if method == "POST" and url == TOKEN_URL:
             self.token_requests += 1
-            response = self.token()
-            if isinstance(response, Exception):
-                raise response
-            return response
+            body = self.token()
+            if isinstance(body, Exception):
+                raise body
+            return self.respond(body)
 
         if method == "GET" and url.startswith(MODELS_URL):
             self.model_reads += 1
@@ -197,12 +199,12 @@ class FakeServer:
             self.model_read_headers.append(kwargs.get("headers") or {})
             if self.model_error is not None:
                 raise self.model_error()
-            return mock_response(json.dumps(self.model_body))
+            return self.respond(json.dumps(self.model_body))
 
         if method == "POST" and url == BATCH_CHECK_URL:
             body = kwargs["body"]
             self.sent.append(body)
-            return mock_response(
+            return self.respond(
                 json.dumps(
                     {
                         "result": {
@@ -497,7 +499,7 @@ class TestBatchCheckMergeEquivalentChecks(IsolatedAsyncioTestCase):
 
         async with OpenFgaClient(self.configuration) as client:
             with self.assertLogs(
-                "openfga_sdk.client._batch_check_merge", "WARNING"
+                "openfga_sdk.client._model_cache_base", "WARNING"
             ) as logs:
                 response = await self.batch_check(client, checks())
             second = await self.batch_check(client, checks())
@@ -526,7 +528,7 @@ class TestBatchCheckMergeEquivalentChecks(IsolatedAsyncioTestCase):
 
                 async with OpenFgaClient(self.configuration) as client:
                     with self.assertLogs(
-                        "openfga_sdk.client._batch_check_merge", "WARNING"
+                        "openfga_sdk.client._model_cache_base", "WARNING"
                     ):
                         response = await self.batch_check(client, checks())
                         await self.batch_check(client, checks())
@@ -551,7 +553,7 @@ class TestBatchCheckMergeEquivalentChecks(IsolatedAsyncioTestCase):
 
                 async with OpenFgaClient(self.configuration) as client:
                     with self.assertLogs(
-                        "openfga_sdk.client._batch_check_merge", "WARNING"
+                        "openfga_sdk.client._model_cache_base", "WARNING"
                     ):
                         await self.batch_check(client, checks(), retries)
 
@@ -596,7 +598,7 @@ class TestBatchCheckMergeEquivalentChecks(IsolatedAsyncioTestCase):
         mock_request.side_effect = server
 
         async with OpenFgaClient(self.configuration) as client:
-            with self.assertNoLogs("openfga_sdk.client._batch_check_merge", "WARNING"):
+            with self.assertNoLogs("openfga_sdk.client._model_cache_base", "WARNING"):
                 with self.assertRaises(NotFoundException):
                     await self.batch_check(client, checks())
 
@@ -623,7 +625,7 @@ class TestBatchCheckMergeEquivalentChecks(IsolatedAsyncioTestCase):
 
                     async with OpenFgaClient(token_configuration()) as client:
                         with self.assertNoLogs(
-                            "openfga_sdk.client._batch_check_merge", "WARNING"
+                            "openfga_sdk.client._model_cache_base", "WARNING"
                         ):
                             with self.assertRaises(error_type):
                                 await client.batch_check(
@@ -670,7 +672,7 @@ class TestBatchCheckMergeEquivalentChecks(IsolatedAsyncioTestCase):
                     server.token = short_lived_tokens_then_rate_limited(renewals)
 
                     with self.assertNoLogs(
-                        "openfga_sdk.client._batch_check_merge", "WARNING"
+                        "openfga_sdk.client._model_cache_base", "WARNING"
                     ):
                         with self.assertRaises(RateLimitExceededError):
                             await self.batch_check(client, checks())
@@ -699,7 +701,7 @@ class TestBatchCheckMergeEquivalentChecks(IsolatedAsyncioTestCase):
 
                 with token_due_for_renewal_when_used(client):
                     with self.assertNoLogs(
-                        "openfga_sdk.client._batch_check_merge", "WARNING"
+                        "openfga_sdk.client._model_cache_base", "WARNING"
                     ):
                         with self.assertRaises(RateLimitExceededError):
                             await client.batch_check(
@@ -723,7 +725,7 @@ class TestBatchCheckMergeEquivalentChecks(IsolatedAsyncioTestCase):
         mock_request.side_effect = server
 
         async with OpenFgaClient(token_configuration()) as client:
-            with self.assertLogs("openfga_sdk.client._batch_check_merge", "WARNING"):
+            with self.assertLogs("openfga_sdk.client._model_cache_base", "WARNING"):
                 response = await self.batch_check(client, checks())
 
         self.assertEqual(server.model_reads, 1)
@@ -739,7 +741,7 @@ class TestBatchCheckMergeEquivalentChecks(IsolatedAsyncioTestCase):
         mock_request.side_effect = server
 
         async with OpenFgaClient(self.configuration) as client:
-            with self.assertNoLogs("openfga_sdk.client._batch_check_merge", "WARNING"):
+            with self.assertNoLogs("openfga_sdk.client._model_cache_base", "WARNING"):
                 for _ in range(2):
                     with self.assertRaises(ValidationException) as raised:
                         await self.batch_check(client, checks())
@@ -764,7 +766,7 @@ class TestBatchCheckMergeEquivalentChecks(IsolatedAsyncioTestCase):
 
                 async with OpenFgaClient(self.configuration) as client:
                     with self.assertNoLogs(
-                        "openfga_sdk.client._batch_check_merge", "WARNING"
+                        "openfga_sdk.client._model_cache_base", "WARNING"
                     ):
                         for _ in range(2):
                             with self.assertRaises(error_type):
@@ -780,7 +782,7 @@ class TestBatchCheckMergeEquivalentChecks(IsolatedAsyncioTestCase):
 
         async with OpenFgaClient(self.configuration) as client:
             with self.assertLogs(
-                "openfga_sdk.client._batch_check_merge", "WARNING"
+                "openfga_sdk.client._model_cache_base", "WARNING"
             ) as logs:
                 response = await self.batch_check(client, checks())
 
@@ -924,7 +926,7 @@ class TestBatchCheckMergeEquivalentChecks(IsolatedAsyncioTestCase):
         mock_request.side_effect = FakeServer(model_error=rate_limited)
 
         async with OpenFgaClient(self.configuration) as client:
-            with self.assertLogs("openfga_sdk.client._batch_check_merge", "WARNING"):
+            with self.assertLogs("openfga_sdk.client._model_cache_base", "WARNING"):
                 await self.batch_check(client, checks())
 
         attributes = mock_fallback.call_args.kwargs["attributes"]
