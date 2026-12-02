@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.10.7](https://github.com/openfga/python-sdk/compare/v0.10.6...v0.10.7) (2026-12-02)
+
+
+### Added
+
+* add an opt-in `merge_equivalent_checks` option to `batch_check`, which sends checks that will get the same answer, like relation aliases and exact repeats, only once. Enable it by passing `"merge_equivalent_checks": True` in the `batch_check` options, with an authorization model ID set ([#334](https://github.com/openfga/python-sdk/issues/334)) ([9176481](https://github.com/openfga/python-sdk/commit/917648153cdeffa187f02be206e788215401b3e5))
+* add metrics for `merge_equivalent_checks`, listed in `docs/opentelemetry.md` ([#334](https://github.com/openfga/python-sdk/issues/334)) ([9176481](https://github.com/openfga/python-sdk/commit/917648153cdeffa187f02be206e788215401b3e5))
+
+
+### Fixed
+
+* allow a minimum retry wait of 0 ms ([#332](https://github.com/openfga/python-sdk/issues/332)) ([1e99d08](https://github.com/openfga/python-sdk/commit/1e99d080d90fbcc0b8c0ef3c8f95145c9f7531f3))
+* honor Retry-After delay seconds ([#340](https://github.com/openfga/python-sdk/issues/340)) ([a307e52](https://github.com/openfga/python-sdk/commit/a307e522a1481c6f5683d8670e1a2cc45fe4c323))
+* raise errors that happen while reading a streamed response instead of ending the stream silently ([ab1a5c8](https://github.com/openfga/python-sdk/commit/ab1a5c85b7a7bcd5bb45800dfd9f85753736696d))
+* release the connection as soon as a streamed response is closed ([ab1a5c8](https://github.com/openfga/python-sdk/commit/ab1a5c85b7a7bcd5bb45800dfd9f85753736696d))
+* retry token requests that fail with 429 or 5xx ([#331](https://github.com/openfga/python-sdk/issues/331)) ([214ec02](https://github.com/openfga/python-sdk/commit/214ec0288f8345776cc4527e7ff1bd3dd2e50db9)), closes [#139](https://github.com/openfga/python-sdk/issues/139)
+* retry transient network errors such as dropped connections and timeouts in the sync and async clients, including token requests and streamed responses ([ab1a5c8](https://github.com/openfga/python-sdk/commit/ab1a5c85b7a7bcd5bb45800dfd9f85753736696d))
+* stop jitter() returning 0 whenever pytest is imported ([#348](https://github.com/openfga/python-sdk/issues/348)) ([60caaa5](https://github.com/openfga/python-sdk/commit/60caaa51af0172fb4e72ef02264390e0dd613d7e)), closes [#346](https://github.com/openfga/python-sdk/issues/346)
+* sync client raises the underlying urllib3 error instead of `MaxRetryError` once retries are exhausted ([ab1a5c8](https://github.com/openfga/python-sdk/commit/ab1a5c85b7a7bcd5bb45800dfd9f85753736696d))
+* turn off aiohttp's own resend of GET, PUT and DELETE after a dropped connection so `retry_params` is the only retry policy; on aiohttp 3.10.x there is no switch for it and such a request can still be sent once more than `max_retry` allows ([ab1a5c8](https://github.com/openfga/python-sdk/commit/ab1a5c85b7a7bcd5bb45800dfd9f85753736696d))
+
+
+### Documentation
+
+* update CHANGELOG.md for GHSA-4q64-52jh-rg9v ([#336](https://github.com/openfga/python-sdk/issues/336)) ([0545cfe](https://github.com/openfga/python-sdk/commit/0545cfe2b0fe777e28dd712fade17db3c478637f))
+
+
+### Miscellaneous
+
+* release 0.10.7 ([6e57418](https://github.com/openfga/python-sdk/commit/6e57418eb5c206b183a0e94ea6ea890b8a7b954e))
+
 ## [0.10.6](https://github.com/openfga/python-sdk/compare/v0.10.5...v0.10.6) (2026-11-12)
 
 
