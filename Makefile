@@ -1,4 +1,4 @@
-.PHONY: sync test lint fmt fix check doc update-equivalent-checks-cases
+.PHONY: sync test lint fmt fix check doc update-equivalent-checks-cases check-equivalent-checks-cases
 
 # openfga/language commit to copy the shared equivalent-checks cases from
 LANGUAGE_REF ?= 41f78349717678d97aade591cf12c78541fae77f
@@ -34,6 +34,10 @@ fix:
 update-equivalent-checks-cases:
 	curl -fsSL https://raw.githubusercontent.com/openfga/language/$(LANGUAGE_REF)/tests/data/equivalent-checks-cases.json -o test/data/equivalent-checks-cases.json
 
+# Check that the committed equivalent-checks cases match openfga/language at LANGUAGE_REF
+check-equivalent-checks-cases:
+	curl -fsSL https://raw.githubusercontent.com/openfga/language/$(LANGUAGE_REF)/tests/data/equivalent-checks-cases.json | diff -q - test/data/equivalent-checks-cases.json
+
 # Run checks (lint + test)
 check: lint fmt test
 
@@ -48,4 +52,5 @@ doc:
 	@echo "  fix     - Fix fixable linting and formatting issues"
 	@echo "  check   - Run both linting and tests"
 	@echo "  update-equivalent-checks-cases - Copy the shared equivalent-checks cases from openfga/language (LANGUAGE_REF=<commit>)"
+	@echo "  check-equivalent-checks-cases - Check the committed cases match openfga/language at LANGUAGE_REF"
 	@echo "  doc     - Show this help message"
