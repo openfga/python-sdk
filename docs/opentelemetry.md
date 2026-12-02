@@ -30,7 +30,7 @@ If you configure the OpenTelemetry SDK, these metrics will be exported and sent 
 | `fga-client.batch_check.checks_requested` | Counter   | Yes                | Checks passed to `batch_check` with `merge_equivalent_checks` on                                                                                                                                                                                           |
 | `fga-client.batch_check.checks_sent`      | Counter   | Yes                | Checks actually sent by `batch_check` with `merge_equivalent_checks` on                                                                                                                                                                                    |
 | `fga-client.batch_check.merge_fallback`   | Counter   | Yes                | `batch_check` calls sent unmerged because the model read failed with an error that doesn't fail the call (such as a 429, a 5xx or a timeout), or the checks couldn't be grouped. Has the `http.response.status_code` of the failed read, when there is one |
-| `fga-client.model_cache.lookup`           | Counter   | Yes                | Authorization model cache lookups by `merge_equivalent_checks`, with a `hit` or `miss` result                                                                                                                                                              |
+| `fga-client.model_cache.lookup`           | Counter   | Yes                | Authorization model cache lookups by `merge_equivalent_checks`, one per `batch_check` call, with a `hit` or `miss` result. Calls that wait for the same model read each count a miss, so there can be more misses than reads                               |
 
 ### Supported Attributes
 

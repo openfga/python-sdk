@@ -981,7 +981,7 @@ options = {
     "merge_equivalent_checks": True,
 }
 response = await fga_client.batch_check(ClientBatchCheckRequest(checks=checks), options)
-# response.checks_sent is how many checks were sent to the server
+# response.checks_sent is how many checks were sent to the server, or None when the option is off
 ```
 
 The option is off by default. Leaving it out or setting it to `None` keeps it off. Any other value that isn't a bool, like `"true"`, fails with a validation error.
