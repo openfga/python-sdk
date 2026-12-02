@@ -15,7 +15,7 @@ from setuptools import find_packages, setup
 
 NAME = "example1"
 VERSION = "0.0.1"
-REQUIRES = ["openfga-sdk >= 0.10.6"]  # x-release-please-version
+REQUIRES = ["openfga-sdk >= 0.11.0"]  # x-release-please-version
 
 setup(
     name=NAME,
