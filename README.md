@@ -1441,6 +1441,17 @@ async def main():
 ```
 
 
+### Redirects
+
+By default the SDK follows HTTP redirects returned by the server, as aiohttp and urllib3 do. If your FGA server is not expected to redirect, you can turn this off with `follow_redirects=False`, so a 3xx response is raised as an `ApiException` with the status code instead of the request being sent to the new location. aiohttp and urllib3 already drop the `Authorization` header on cross-host redirects, but a 307/308 from the token endpoint would still forward the client secret, and any custom headers go along too. It applies to token requests too.
+
+```python
+config = ClientConfiguration(
+    api_url=environ.get("FGA_API_URL"),
+    follow_redirects=False,
+)
+```
+
 ### Error Handling
 
 The SDK provides comprehensive error handling with detailed error information and convenient helper methods.

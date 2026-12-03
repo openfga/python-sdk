@@ -294,7 +294,7 @@ class ApiClient:
                 )
             except (RateLimitExceededError, ServiceException) as e:
                 _telemetry_attributes = TelemetryAttributes.fromResponse(
-                    response=e.body.decode("utf-8"),
+                    response=e,
                     credentials=self.configuration.credentials,
                     attributes=_telemetry_attributes,
                     start=start,
@@ -317,7 +317,8 @@ class ApiClient:
                     await asyncio.sleep(wait_time_in_sec)
 
                     continue
-                e.body = e.body.decode("utf-8")
+                if isinstance(e.body, (bytes, bytearray)):
+                    e.body = bytes(e.body).decode("utf-8", errors="replace")
                 response_type = response_types_map.get(e.status, None)
                 if response_type is not None:
                     e.parsed_exception = self.__deserialize(
@@ -359,7 +360,8 @@ class ApiClient:
 
                 continue
             except ApiException as e:
-                e.body = e.body.decode("utf-8")
+                if isinstance(e.body, (bytes, bytearray)):
+                    e.body = bytes(e.body).decode("utf-8", errors="replace")
                 response_type = response_types_map.get(e.status, None)
                 if response_type is not None:
                     e.parsed_exception = self.__deserialize(
