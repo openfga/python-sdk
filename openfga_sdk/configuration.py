@@ -297,6 +297,9 @@ class Configuration:
         self.proxy = None
         """Proxy URL
         """
+        self.trust_env = True
+        """Whether the async HTTP client trusts environment proxy and netrc configuration.
+        """
         self.proxy_headers = None
         """Proxy headers
         """

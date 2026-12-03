@@ -164,7 +164,9 @@ class RESTClientObject:
         self.proxy = configuration.proxy
         self.proxy_headers = configuration.proxy_headers
         self._timeout_millisec = configuration.timeout_millisec
-        self.pool_manager = aiohttp.ClientSession(connector=connector, trust_env=True)
+        self.pool_manager = aiohttp.ClientSession(
+            connector=connector, trust_env=getattr(configuration, "trust_env", True)
+        )
         # aiohttp 3.10+ resends GET, HEAD, PUT and DELETE once by itself when a
         # kept-alive connection drops. Turn that off, as aiohttp.test_utils does,
         # so retry_params and the resend count are exact; such a request then
