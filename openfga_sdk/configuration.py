@@ -426,15 +426,10 @@ class Configuration:
         :type: bool
         """
         self.__debug = value
-        if self.__debug:
-            # if debug status is True, turn on debug logging
-            for _, logger in self.logger.items():
-                logger.setLevel(logging.DEBUG)
-        else:
-            # if debug status is False, turn off debug logging,
-            # setting log level to default `logging.WARNING`
-            for _, logger in self.logger.items():
-                logger.setLevel(logging.WARNING)
+        level = logging.DEBUG if self.__debug else logging.WARNING
+        for _, logger in self.logger.items():
+            if logger.level != level:
+                logger.setLevel(level)
 
     @property
     def logger_format(self):
