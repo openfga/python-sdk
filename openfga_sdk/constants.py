@@ -93,6 +93,12 @@ TOKEN_REFRESH_MAX_RATIO: Final[float] = 0.9
 # Highest accepted jitter ratio.
 TOKEN_REFRESH_MAX_JITTER_RATIO: Final[float] = 0.4
 
+# Lowest accepted jitter ratio.
+TOKEN_REFRESH_MIN_JITTER_RATIO: Final[float] = 0.0
+
+# Lowest accepted retry cutoff in seconds.
+TOKEN_REFRESH_MIN_CUTOFF_IN_SEC: Final[int] = 0
+
 # Maximum buffer in seconds taken off a token's lifetime to treat it as expired early.
 TOKEN_EXPIRY_BUFFER_MAX_IN_SEC: Final[int] = 30
 

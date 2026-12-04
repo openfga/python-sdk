@@ -8,6 +8,8 @@ from openfga_sdk.constants import (
     TOKEN_REFRESH_DEFAULT_RATIO,
     TOKEN_REFRESH_MAX_JITTER_RATIO,
     TOKEN_REFRESH_MAX_RATIO,
+    TOKEN_REFRESH_MIN_CUTOFF_IN_SEC,
+    TOKEN_REFRESH_MIN_JITTER_RATIO,
     TOKEN_REFRESH_MIN_RATIO,
 )
 from openfga_sdk.exceptions import ApiValueError, FgaValidationException
@@ -52,21 +54,27 @@ class TokenRefreshConfiguration:
             TOKEN_REFRESH_MIN_RATIO <= value <= TOKEN_REFRESH_MAX_RATIO
         ):
             raise FgaValidationException(
-                "TokenRefreshConfiguration.ratio must be a number between 0.5 and 0.9"
+                f"TokenRefreshConfiguration.ratio must be a number between {TOKEN_REFRESH_MIN_RATIO:g} and {TOKEN_REFRESH_MAX_RATIO:g}"
             )
 
     @staticmethod
     def _check_jitter_ratio(value) -> None:
-        if not _is_number(value) or not (0 <= value <= TOKEN_REFRESH_MAX_JITTER_RATIO):
+        if not _is_number(value) or not (
+            TOKEN_REFRESH_MIN_JITTER_RATIO <= value <= TOKEN_REFRESH_MAX_JITTER_RATIO
+        ):
             raise FgaValidationException(
-                "TokenRefreshConfiguration.jitter_ratio must be a number between 0 and 0.4"
+                f"TokenRefreshConfiguration.jitter_ratio must be a number between {TOKEN_REFRESH_MIN_JITTER_RATIO:g} and {TOKEN_REFRESH_MAX_JITTER_RATIO:g}"
             )
 
     @staticmethod
     def _check_cutoff_in_sec(value) -> None:
-        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        if (
+            not isinstance(value, int)
+            or isinstance(value, bool)
+            or value < TOKEN_REFRESH_MIN_CUTOFF_IN_SEC
+        ):
             raise FgaValidationException(
-                "TokenRefreshConfiguration.cutoff_in_sec must be an integer greater than or equal to 0"
+                f"TokenRefreshConfiguration.cutoff_in_sec must be an integer greater than or equal to {TOKEN_REFRESH_MIN_CUTOFF_IN_SEC}"
             )
 
     @property

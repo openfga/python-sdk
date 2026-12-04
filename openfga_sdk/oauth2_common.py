@@ -18,6 +18,7 @@ from openfga_sdk.constants import (
     TOKEN_AGE_GUARD_MAX_IN_SEC,
     TOKEN_EXPIRY_BUFFER_MAX_IN_SEC,
     TOKEN_REFRESH_MAX_RATIO,
+    TOKEN_REFRESH_MIN_JITTER_RATIO,
 )
 from openfga_sdk.exceptions import AuthenticationError
 from openfga_sdk.models.auth_error_code import AuthErrorCode
@@ -56,7 +57,8 @@ def new_token_state(
     buffer = min(timedelta(seconds=TOKEN_EXPIRY_BUFFER_MAX_IN_SEC), lifetime / 2)
     usable = lifetime - buffer
     jitter_range = max(
-        0.0, min(config.jitter_ratio, TOKEN_REFRESH_MAX_RATIO - config.ratio)
+        TOKEN_REFRESH_MIN_JITTER_RATIO,
+        min(config.jitter_ratio, TOKEN_REFRESH_MAX_RATIO - config.ratio),
     )
     effective = config.ratio + rand() * jitter_range
     return _TokenState(
