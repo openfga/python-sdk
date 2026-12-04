@@ -205,6 +205,47 @@ async def main():
 
 > **Note:** `api_issuer` accepts either a hostname (e.g., `issuer.fga.example`, which defaults to `https://<hostname>/oauth/token`) or a full token endpoint URL (e.g., `https://oauth.fga.example/token`). Use the full URL when your OAuth2 provider uses a non-standard token endpoint path.
 
+##### Token Refresh
+
+The SDK refreshes the access token in the background, so API calls don't wait for a new token. A refresh starts after a fraction (`ratio`) of the token's usable lifetime, plus a small random jitter. The usable lifetime is `expires_in` minus a buffer of `min(30 s, expires_in / 2)`. Idle clients make no token requests.
+
+If a refresh fails, the SDK keeps using the current token until it expires and retries after half of the remaining time. It doesn't retry in the last `cutoff_in_sec` seconds. Concurrent calls share one token request.
+
+You can tune this with `TokenRefreshConfiguration`. All settings are optional, and the same options apply to the sync and async clients:
+
+```python
+from openfga_sdk.credentials import Credentials, CredentialConfiguration, TokenRefreshConfiguration
+
+credentials = Credentials(
+    method='client_credentials',
+    configuration=CredentialConfiguration(
+        api_issuer=FGA_API_TOKEN_ISSUER,
+        api_audience=FGA_API_AUDIENCE,
+        client_id=FGA_CLIENT_ID,
+        client_secret=FGA_CLIENT_SECRET,
+        token_refresh_config=TokenRefreshConfiguration(
+            ratio=0.5,  # optional, 0.5 to 0.9, default 0.8
+            jitter_ratio=0.05,  # optional, 0 to 0.4, default 0.1
+            cutoff_in_sec=30,  # optional, integer >= 0, default 60 (0 disables the cutoff)
+        ),
+    )
+)
+```
+
+| Setting         | Range        | Default | Description                                                                                 |
+| --------------- | ------------ | ------- | ------------------------------------------------------------------------------------------- |
+| `ratio`         | 0.5 to 0.9   | 0.8     | Fraction of the usable lifetime after which the background refresh starts                   |
+| `jitter_ratio`  | 0 to 0.4     | 0.1     | Upper bound of the random fraction added to `ratio`; `ratio` plus jitter is capped at 0.9   |
+| `cutoff_in_sec` | integer >= 0 | 60      | Seconds before expiry in which a failed refresh is no longer retried; 0 disables the cutoff |
+
+Invalid values raise `FgaValidationException` when the configuration object is built or the client is created.
+
+> **Note:** With the defaults, tokens of about 10.5 minutes (630 seconds) or less get only one background refresh attempt. To give short-lived tokens room for a retry, lower `ratio` (for example `0.5`) and `cutoff_in_sec` (for example `30`).
+
+If the server answers `401` and says the token was rejected (OpenFGA error codes `invalid_claims` or `auth_failed_invalid_*`, or a `WWW-Authenticate: Bearer error="invalid_token"` header), the SDK discards the token, fetches a new one and resends the request once. It doesn't do this when the token was received within the last `min(30 s, usable lifetime / 2)`; the `401` is returned instead. Streamed calls such as `streamed_list_objects`, `403` responses and other `401` responses are unchanged. The resend doesn't count against `max_retry`.
+
+A token request that ends without a token after all retries is counted by the `fga-client.credentials.request.failed` metric (see [OpenTelemetry](#opentelemetry)). A failed background refresh also logs a warning on the `openfga_sdk` logger.
+
 #### OAuth2 Client Credentials (Standard OAuth2)
 
 For OAuth2 providers that use `scope` instead of `audience`:
