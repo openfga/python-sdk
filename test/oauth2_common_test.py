@@ -234,10 +234,25 @@ def test_only_401_counts(status):
         ('Bearer error_description="invalid_token"', False),
         ("Bearer", False),
         ("", False),
+        ('Bearer error="invalid\\_token"', True),
+        ('Bearer realm="a,b", error="invalid_token"', True),
+        ('Bearer error = "invalid_token"', True),
+        ('Negotiate abc==, Bearer error="invalid_token"', True),
+        ("Bearer abc==", False),
+        ('Basic error="invalid_token", Bearer realm="x"', False),
+        ('Bearer error="invalid_token_x"', False),
+        (', ,Bearer  error="INVALID_TOKEN"', True),
     ],
 )
 def test_www_authenticate_header(header, expected):
     assert is_token_rejected(401, None, {"www-authenticate": header}) is expected
+
+
+def test_www_authenticate_unterminated_quote_does_not_raise():
+    result = is_token_rejected(
+        401, None, {"www-authenticate": 'Bearer error="invalid_token'}
+    )
+    assert isinstance(result, bool)
 
 
 def test_www_authenticate_key_case_and_list_values():

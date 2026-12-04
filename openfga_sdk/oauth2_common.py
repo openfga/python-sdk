@@ -10,6 +10,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
+from urllib.request import parse_http_list
 
 import urllib3
 
@@ -108,45 +109,38 @@ REJECTED_TOKEN_CODES: frozenset[str] = frozenset(
     }
 )
 
-# An auth scheme is a token that is not followed by "=" (that would make it a
-# parameter); its parameters run until the next scheme.
-_SCHEME = re.compile(r"([A-Za-z0-9!#$%&'*+.^_`|~-]+)(?=\s|,|$)")
-_PARAM = re.compile(
-    r'([A-Za-z0-9!#$%&\'*+.^_`|~-]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s,"]*))'
-)
+# RFC 9110 token characters
+_TOKEN = r"[A-Za-z0-9!#$%&'*+.^_`|~-]+"
+# "name=value" (spaces allowed around "=")
+_AUTH_PARAM = re.compile(rf"({_TOKEN})\s*=\s*(.*)", re.DOTALL)
+# "scheme" optionally followed by its first parameter or a token68
+_CHALLENGE = re.compile(rf"({_TOKEN})(?:\s+(.*))?", re.DOTALL)
 
 
 def _bearer_invalid_token(header_value: str) -> bool:
     """
     Whether a WWW-Authenticate value has a Bearer challenge with error="invalid_token"
     """
-    # Walk the string, tracking the scheme of the challenge the params belong to.
-    scheme: str | None = None
-    pos = 0
-    n = len(header_value)
-    while pos < n:
-        while pos < n and header_value[pos] in " \t,":
-            pos += 1
-        if pos >= n:
-            break
-        param = _PARAM.match(header_value, pos)
-        if param:
-            name = param.group(1).lower()
-            value = param.group(2) if param.group(2) is not None else param.group(3)
-            if (
-                scheme == "bearer"
-                and name == "error"
-                and value.lower() == "invalid_token"
-            ):
-                return True
-            pos = param.end()
-            continue
-        token = _SCHEME.match(header_value, pos)
-        if token is None:
-            pos += 1
-            continue
-        scheme = token.group(1).lower()
-        pos = token.end()
+    # parse_http_list splits on commas outside quoted strings. An item whose first
+    # token isn't followed by "=" starts a new challenge, and may carry that
+    # challenge's first parameter. Any other item is a parameter of the current one.
+    scheme = None
+    for item in parse_http_list(header_value):
+        param = _AUTH_PARAM.fullmatch(item)
+        if param is None:
+            challenge = _CHALLENGE.fullmatch(item)
+            if challenge is None:
+                continue
+            scheme = challenge.group(1).lower()
+            rest = challenge.group(2)
+            param = _AUTH_PARAM.fullmatch(rest) if rest else None
+            if param is None:
+                continue
+        name, value = param.group(1).lower(), param.group(2).strip()
+        if len(value) >= 2 and value[0] == value[-1] == '"':
+            value = value[1:-1]
+        if scheme == "bearer" and name == "error" and value.lower() == "invalid_token":
+            return True
     return False
 
 
