@@ -31,7 +31,9 @@ from openfga_sdk.exceptions import (
     FgaValidationException,
     RateLimitExceededError,
     ServiceException,
+    UnauthorizedException,
 )
+from openfga_sdk.oauth2_common import is_token_rejected
 from openfga_sdk.telemetry import Telemetry
 from openfga_sdk.telemetry.attributes import TelemetryAttribute, TelemetryAttributes
 
@@ -206,12 +208,20 @@ class ApiClient:
             post_params = self.parameters_to_tuples(post_params, collection_formats)
 
         # auth setting
-        await self.update_params_for_auth(
+        oauth2_client = _oauth2_client
+        credentials = self.configuration.credentials
+        if (
+            oauth2_client is None
+            and credentials is not None
+            and credentials.method == "client_credentials"
+        ):
+            oauth2_client = oauth2.OAuth2Client(credentials, self.configuration)
+        used = await self.update_params_for_auth(
             header_params,
             query_params,
             auth_settings,
             request_auth=_request_auth,
-            oauth2_client=_oauth2_client,
+            oauth2_client=oauth2_client,
         )
 
         # body
@@ -276,8 +286,95 @@ class ApiClient:
             attributes=_telemetry_attributes,
         )
 
+        state = {"attributes": _telemetry_attributes}
+        try:
+            return await self._send_with_retries(
+                method,
+                url,
+                query_params,
+                header_params,
+                post_params,
+                body,
+                response_types_map,
+                _return_http_data_only,
+                _preload_content,
+                _request_timeout,
+                _streaming,
+                _telemetry_attributes,
+                start,
+                max_retry,
+                min_wait_in_ms,
+                max_wait_in_sec,
+                state,
+            )
+        except UnauthorizedException as first:
+            if (
+                used is None
+                or _streaming
+                or not first._token_rejected
+                or oauth2_client is None
+            ):
+                raise
+            if not oauth2_client.discard_if_past_age_guard(used):
+                raise
+            used = await oauth2_client.get_access_token(self.rest_client)
+            header_params["Authorization"] = f"Bearer {used}"
+            attributes = state["attributes"]
+            offset = attributes[TelemetryAttributes.http_request_resend_count] + 1
+            try:
+                return await self._send_with_retries(
+                    method,
+                    url,
+                    query_params,
+                    header_params,
+                    post_params,
+                    body,
+                    response_types_map,
+                    _return_http_data_only,
+                    _preload_content,
+                    _request_timeout,
+                    _streaming,
+                    attributes,
+                    start,
+                    max_retry,
+                    min_wait_in_ms,
+                    max_wait_in_sec,
+                    state,
+                    resend_offset=offset,
+                )
+            except UnauthorizedException as second:
+                if second._token_rejected:
+                    oauth2_client.discard_if_past_age_guard(used)
+                raise
+
+    async def _send_with_retries(
+        self,
+        method,
+        url,
+        query_params,
+        header_params,
+        post_params,
+        body,
+        response_types_map,
+        _return_http_data_only,
+        _preload_content,
+        _request_timeout,
+        _streaming,
+        _telemetry_attributes,
+        start,
+        max_retry,
+        min_wait_in_ms,
+        max_wait_in_sec,
+        state,
+        resend_offset=0,
+    ):
+        # state["attributes"] tracks the attributes dict last used, because the
+        # loop rebinds it, and a resend continues the resend count from it.
         for retry in range(max_retry + 1):
-            _telemetry_attributes[TelemetryAttributes.http_request_resend_count] = retry
+            _telemetry_attributes[TelemetryAttributes.http_request_resend_count] = (
+                resend_offset + retry
+            )
+            state["attributes"] = _telemetry_attributes
 
             try:
                 # perform request and return response
@@ -299,6 +396,7 @@ class ApiClient:
                     attributes=_telemetry_attributes,
                     start=start,
                 )
+                state["attributes"] = _telemetry_attributes
 
                 self._telemetry.metrics.request(
                     attributes=_telemetry_attributes,
@@ -345,6 +443,7 @@ class ApiClient:
                     attributes=_telemetry_attributes,
                     start=start,
                 )
+                state["attributes"] = _telemetry_attributes
 
                 self._telemetry.metrics.request(
                     attributes=_telemetry_attributes,
@@ -360,10 +459,12 @@ class ApiClient:
 
                 continue
             except ApiException as e:
+                e._token_rejected = is_token_rejected(e.status, e.body, e.header)
                 if isinstance(e.body, (bytes, bytearray)):
                     e.body = bytes(e.body).decode("utf-8", errors="replace")
                 response_type = response_types_map.get(e.status, None)
-                if response_type is not None:
+                # A 401 can come with no body, only a WWW-Authenticate header
+                if response_type is not None and e.body:
                     e.parsed_exception = self.__deserialize(
                         json.loads(e.body), response_type
                     )
@@ -375,6 +476,7 @@ class ApiClient:
                     attributes=_telemetry_attributes,
                     start=start,
                 )
+                state["attributes"] = _telemetry_attributes
 
                 self._telemetry.metrics.request(
                     attributes=_telemetry_attributes,
@@ -413,6 +515,7 @@ class ApiClient:
                 attributes=_telemetry_attributes,
                 start=start,
             )
+            state["attributes"] = _telemetry_attributes
 
             self._telemetry.metrics.request(
                 attributes=_telemetry_attributes,
@@ -813,8 +916,10 @@ class ApiClient:
         :param request_auth: if set, the provided settings will
                              override the token in the configuration.
         :param oauth2_client: if set, will be used for credential exchange.
+        :return: the client credentials access token sent with the request, or None.
         """
         credentials = self.configuration.credentials
+        used = None
         if credentials is not None:
             if credentials.method == "none":
                 pass
@@ -825,23 +930,23 @@ class ApiClient:
             if credentials.method == "client_credentials":
                 if oauth2_client is None:
                     oauth2_client = oauth2.OAuth2Client(credentials, self.configuration)
-                oauth2_headers = await oauth2_client.get_authentication_header(
-                    self.rest_client
-                )
-                for key, value in oauth2_headers.items():
-                    headers[key] = value
+                used = await oauth2_client.get_access_token(self.rest_client)
+                headers["Authorization"] = f"Bearer {used}"
 
-        if not auth_settings:
-            return
+        if auth_settings:
+            if request_auth:
+                self._apply_auth_params(headers, queries, request_auth)
+            else:
+                for auth in auth_settings:
+                    auth_setting = self.configuration.auth_settings().get(auth)
+                    if auth_setting:
+                        self._apply_auth_params(headers, queries, auth_setting)
 
-        if request_auth:
-            self._apply_auth_params(headers, queries, request_auth)
-            return
-
-        for auth in auth_settings:
-            auth_setting = self.configuration.auth_settings().get(auth)
-            if auth_setting:
-                self._apply_auth_params(headers, queries, auth_setting)
+        # Only report the access token if it is the one being sent, so a 401
+        # for an overridden Authorization header doesn't discard it.
+        if used is not None and headers.get("Authorization") != f"Bearer {used}":
+            return None
+        return used
 
     def _apply_auth_params(self, headers, queries, auth_setting):
         """Updates the request parameters based on a single auth_setting

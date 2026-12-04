@@ -118,3 +118,12 @@ class _TokenRequests:
             return self._oauth2_client.get_authentication_header(client)
         except Exception as error:
             raise TokenRequestError(error) from error
+
+    def get_access_token(self, client):
+        try:
+            return self._oauth2_client.get_access_token(client)
+        except Exception as error:
+            raise TokenRequestError(error) from error
+
+    def discard_if_past_age_guard(self, used):
+        return self._oauth2_client.discard_if_past_age_guard(used)

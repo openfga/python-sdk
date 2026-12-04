@@ -18,6 +18,12 @@ from openfga_sdk.constants import (
     DEFAULT_MIN_WAIT_IN_MS,
     MAX_BACKOFF_TIME_IN_SEC,
     SAMPLE_BASE_DOMAIN,
+    TOKEN_REFRESH_DEFAULT_CUTOFF_IN_SEC,
+    TOKEN_REFRESH_DEFAULT_JITTER_RATIO,
+    TOKEN_REFRESH_DEFAULT_RATIO,
+    TOKEN_REFRESH_MAX_JITTER_RATIO,
+    TOKEN_REFRESH_MAX_RATIO,
+    TOKEN_REFRESH_MIN_RATIO,
 )
 from openfga_sdk.sync.api_client import DEFAULT_USER_AGENT as SYNC_DEFAULT_USER_AGENT
 
@@ -47,3 +53,20 @@ def test_user_agent_contains_version():
     assert SDK_VERSION in USER_AGENT, (
         "USER_AGENT should embed the SDK version for observability"
     )
+
+
+def test_token_refresh_defaults_within_ranges():
+    assert (
+        TOKEN_REFRESH_MIN_RATIO
+        <= TOKEN_REFRESH_DEFAULT_RATIO
+        <= TOKEN_REFRESH_MAX_RATIO
+    )
+    assert 0 <= TOKEN_REFRESH_DEFAULT_JITTER_RATIO <= TOKEN_REFRESH_MAX_JITTER_RATIO
+    assert TOKEN_REFRESH_DEFAULT_CUTOFF_IN_SEC >= 0
+
+
+def test_removed_token_expiry_constants_are_gone():
+    from openfga_sdk import constants
+
+    assert not hasattr(constants, "TOKEN_EXPIRY_THRESHOLD_BUFFER_IN_SEC")
+    assert not hasattr(constants, "TOKEN_EXPIRY_JITTER_IN_SEC")

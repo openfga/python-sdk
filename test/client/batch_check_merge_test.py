@@ -2,7 +2,7 @@ import asyncio
 import json
 
 from dataclasses import replace
-from datetime import datetime
+from datetime import timedelta
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
 
@@ -29,6 +29,7 @@ from openfga_sdk.exceptions import (
     ValidationException,
 )
 from openfga_sdk.models.consistency_preference import ConsistencyPreference
+from openfga_sdk.oauth2_common import utc_now
 from openfga_sdk.telemetry.attributes import TelemetryAttributes
 from openfga_sdk.telemetry.metrics import TelemetryMetrics
 
@@ -98,6 +99,20 @@ def no_token_issued():
     return "{}"
 
 
+class JumpingClock:
+    """
+    A clock that runs far ahead on every reading, so any token issued is expired the
+    next time it is looked at and every request gets a new one.
+    """
+
+    def __init__(self):
+        self.now = utc_now()
+
+    def __call__(self):
+        self.now += timedelta(seconds=10_000)
+        return self.now
+
+
 def token_due_for_renewal_when_used(client):
     """
     Make the client's token due for renewal right when a request gets it, as if it got
@@ -107,8 +122,9 @@ def token_due_for_renewal_when_used(client):
     update_params_for_auth = ApiClient.update_params_for_auth
 
     async def renewal_due(api_client, *args, **kwargs):
+        now = utc_now()
         oauth2_client._token_state = replace(
-            oauth2_client._token_state, expiry_time=datetime.now()
+            oauth2_client._token_state, refresh_at=now, expires_at=now
         )
         return await update_params_for_auth(api_client, *args, **kwargs)
 
@@ -668,6 +684,7 @@ class TestBatchCheckMergeEquivalentChecks(IsolatedAsyncioTestCase):
                 mock_request.side_effect = server
 
                 async with OpenFgaClient(token_configuration()) as client:
+                    client._api._oauth2_client._clock = JumpingClock()
                     await client.batch_check(ClientBatchCheckRequest(checks=checks()))
                     server.token = short_lived_tokens_then_rate_limited(renewals)
 

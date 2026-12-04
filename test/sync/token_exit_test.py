@@ -1,0 +1,85 @@
+import os
+import subprocess
+import sys
+import time
+
+from unittest import TestCase
+
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+# Gets a token that is due for a refresh, so the call starts a background refresh
+# against a token endpoint that either fails or never answers, then exits without
+# closing anything.
+SCRIPT = """
+import sys, threading, time
+from datetime import datetime, timedelta, timezone
+
+from openfga_sdk.credentials import CredentialConfiguration, Credentials, TokenRefreshConfiguration
+from openfga_sdk.configuration import Configuration
+from openfga_sdk.exceptions import ServiceException
+from openfga_sdk.oauth2_common import new_token_state
+from openfga_sdk.sync.oauth2 import OAuth2Client
+
+mode = sys.argv[1]
+configuration = Configuration()
+configuration.retry_params.max_retry = 0
+credentials = Credentials(
+    method="client_credentials",
+    configuration=CredentialConfiguration(
+        client_id="id", client_secret="secret", api_issuer="issuer.fga.example"
+    ),
+)
+oauth2 = OAuth2Client(credentials, configuration)
+oauth2._token_state = new_token_state(
+    "T1", 1000, datetime.now(timezone.utc) - timedelta(seconds=900),
+    TokenRefreshConfiguration(),
+)
+
+
+class Endpoint:
+    def request(self, **kwargs):
+        if mode == "hang":
+            threading.Event().wait()
+        raise ServiceException(status=500, reason="boom")
+
+
+assert oauth2.get_access_token(Endpoint()) == "T1"
+if mode == "fail":
+    for thread in threading.enumerate():
+        if thread.name == "openfga-token-refresh":
+            thread.join(10)
+    assert oauth2._token_state.is_retry
+print("done")
+"""
+
+
+class TestProcessExit(TestCase):
+    def run_script(self, mode):
+        started = time.monotonic()
+        result = subprocess.run(
+            [sys.executable, "-c", SCRIPT, mode],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        return result, time.monotonic() - started
+
+    def assert_clean_exit(self, result):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "done")
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertNotIn("Exception in thread", result.stderr)
+
+    def test_31_a_failed_background_refresh_raises_nothing_in_the_application(self):
+        result, elapsed = self.run_script("fail")
+
+        self.assert_clean_exit(result)
+        self.assertLess(elapsed, 30)
+
+    def test_31_the_process_exits_without_waiting_for_a_hanging_refresh(self):
+        result, elapsed = self.run_script("hang")
+
+        self.assert_clean_exit(result)
+        self.assertLess(elapsed, 30)

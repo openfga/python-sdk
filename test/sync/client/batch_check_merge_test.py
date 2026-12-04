@@ -2,7 +2,7 @@ import json
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timezone
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -33,6 +33,7 @@ from test.client.batch_check_merge_test import (
     OTHER_MODEL_ID,
     STORE_ID,
     UNMERGED,
+    JumpingClock,
     bad_request,
     checks,
     forbidden,
@@ -71,8 +72,9 @@ def token_due_for_renewal_when_used(client):
     update_params_for_auth = ApiClient.update_params_for_auth
 
     def renewal_due(api_client, *args, **kwargs):
+        now = datetime.now(timezone.utc)
         oauth2_client._token_state = replace(
-            oauth2_client._token_state, expiry_time=datetime.now()
+            oauth2_client._token_state, refresh_at=now, expires_at=now
         )
         return update_params_for_auth(api_client, *args, **kwargs)
 
@@ -441,6 +443,7 @@ class TestSyncBatchCheckMergeEquivalentChecks(TestCase):
                 mock_request.side_effect = server
 
                 with OpenFgaClient(token_configuration()) as client:
+                    client._api._oauth2_client._clock = JumpingClock()
                     client.batch_check(ClientBatchCheckRequest(checks=checks()))
                     server.token = short_lived_tokens_then_rate_limited(renewals)
 
@@ -498,6 +501,7 @@ class TestSyncBatchCheckMergeEquivalentChecks(TestCase):
         mock_request.side_effect = server
 
         with OpenFgaClient(token_configuration()) as client:
+            client._api._oauth2_client._clock = JumpingClock()
             with self.assertLogs("openfga_sdk.client._model_cache_base", "WARNING"):
                 response = self.batch_check(client, checks())
 

@@ -120,6 +120,15 @@ class _TokenRequests:
         except Exception as error:
             raise TokenRequestError(error) from error
 
+    async def get_access_token(self, client):
+        try:
+            return await self._oauth2_client.get_access_token(client)
+        except Exception as error:
+            raise TokenRequestError(error) from error
+
+    def discard_if_past_age_guard(self, used):
+        return self._oauth2_client.discard_if_past_age_guard(used)
+
 
 def _retrieve_exception(task: asyncio.Task) -> None:
     # Marks the error as seen, so asyncio doesn't warn that it was never retrieved

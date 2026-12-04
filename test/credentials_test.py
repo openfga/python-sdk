@@ -1,9 +1,15 @@
 from unittest import IsolatedAsyncioTestCase
 
+import pytest
+
 import openfga_sdk
 
-from openfga_sdk.credentials import CredentialConfiguration, Credentials
-from openfga_sdk.exceptions import ApiValueError
+from openfga_sdk.credentials import (
+    CredentialConfiguration,
+    Credentials,
+    TokenRefreshConfiguration,
+)
+from openfga_sdk.exceptions import ApiValueError, FgaValidationException
 
 
 class TestCredentials(IsolatedAsyncioTestCase):
@@ -352,3 +358,122 @@ class TestCredentialsIssuer(IsolatedAsyncioTestCase):
         self.configuration.api_issuer = "https://issuer.fga.example:8080 "
         result = self.credentials._parse_issuer(self.configuration.api_issuer)
         self.assertEqual(result, "https://issuer.fga.example:8080/oauth/token")
+
+
+class TestTokenRefreshConfiguration:
+    def test_defaults(self):
+        cfg = TokenRefreshConfiguration()
+        assert cfg.ratio == 0.8
+        assert cfg.jitter_ratio == 0.1
+        assert cfg.cutoff_in_sec == 60
+
+    @pytest.mark.parametrize("value", [0.5, 0.9, 0.75, 1 - 0.5])
+    def test_ratio_accepts(self, value):
+        assert TokenRefreshConfiguration(ratio=value).ratio == value
+
+    @pytest.mark.parametrize(
+        "value",
+        [0.49, 0.91, 0, 1, -1, float("nan"), float("inf"), True, False, "0.8"],
+    )
+    def test_ratio_rejects(self, value):
+        with pytest.raises(FgaValidationException) as exc:
+            TokenRefreshConfiguration(ratio=value)
+        assert (
+            "TokenRefreshConfiguration.ratio must be a number between 0.5 and 0.9"
+            in str(exc.value)
+        )
+
+    @pytest.mark.parametrize("value", [0, 0.0, 0.4, 0.05])
+    def test_jitter_accepts(self, value):
+        assert TokenRefreshConfiguration(jitter_ratio=value).jitter_ratio == value
+
+    @pytest.mark.parametrize(
+        "value", [-0.01, 0.41, 1, float("nan"), float("inf"), True, False, "0.1"]
+    )
+    def test_jitter_rejects(self, value):
+        with pytest.raises(FgaValidationException) as exc:
+            TokenRefreshConfiguration(jitter_ratio=value)
+        assert (
+            "TokenRefreshConfiguration.jitter_ratio must be a number between 0 and 0.4"
+            in str(exc.value)
+        )
+
+    @pytest.mark.parametrize("value", [0, 1, 60, 3600])
+    def test_cutoff_accepts(self, value):
+        assert TokenRefreshConfiguration(cutoff_in_sec=value).cutoff_in_sec == value
+
+    @pytest.mark.parametrize("value", [-1, 60.0, 60.5, True, False, "60"])
+    def test_cutoff_rejects(self, value):
+        with pytest.raises(FgaValidationException) as exc:
+            TokenRefreshConfiguration(cutoff_in_sec=value)
+        assert (
+            "TokenRefreshConfiguration.cutoff_in_sec must be an integer greater than or equal to 0"
+            in str(exc.value)
+        )
+
+    def test_none_resets_to_default(self):
+        cfg = TokenRefreshConfiguration(ratio=0.6, jitter_ratio=0.2, cutoff_in_sec=5)
+        cfg.ratio = None
+        cfg.jitter_ratio = None
+        cfg.cutoff_in_sec = None
+        assert (cfg.ratio, cfg.jitter_ratio, cfg.cutoff_in_sec) == (0.8, 0.1, 60)
+
+    def test_setters_validate_and_keep_old_value(self):
+        cfg = TokenRefreshConfiguration(ratio=0.6)
+        with pytest.raises(FgaValidationException):
+            cfg.ratio = 0.95
+        assert cfg.ratio == 0.6
+
+    def test_validate_passes(self):
+        TokenRefreshConfiguration(0.5, 0.4, 0).validate()
+
+    @pytest.mark.parametrize("attr", ["_ratio", "_jitter_ratio", "_cutoff_in_sec"])
+    def test_validate_rechecks_stored_values(self, attr):
+        cfg = TokenRefreshConfiguration()
+        setattr(cfg, attr, -5)
+        with pytest.raises(FgaValidationException):
+            cfg.validate()
+
+
+class TestCredentialConfigurationTokenRefresh:
+    def _credentials(self, refresh):
+        return Credentials(
+            method="client_credentials",
+            configuration=CredentialConfiguration(
+                client_id="id",
+                client_secret="secret",
+                api_issuer="issuer.example.com",
+                token_refresh_config=refresh,
+            ),
+        )
+
+    def test_default_is_none(self):
+        assert CredentialConfiguration().token_refresh_config is None
+
+    def test_setter_accepts_config_and_none(self):
+        cfg = CredentialConfiguration()
+        refresh = TokenRefreshConfiguration()
+        cfg.token_refresh_config = refresh
+        assert cfg.token_refresh_config is refresh
+        cfg.token_refresh_config = None
+        assert cfg.token_refresh_config is None
+
+    @pytest.mark.parametrize("value", [{"ratio": 0.8}, 0.8, "x"])
+    def test_setter_rejects_other_types(self, value):
+        with pytest.raises(FgaValidationException) as exc:
+            CredentialConfiguration(token_refresh_config=value)
+        assert (
+            "CredentialConfiguration.token_refresh_config must be a TokenRefreshConfiguration"
+            in str(exc.value)
+        )
+
+    def test_validate_credentials_config_checks_refresh_config(self):
+        refresh = TokenRefreshConfiguration()
+        credentials = self._credentials(refresh)
+        credentials.validate_credentials_config()
+        refresh._ratio = 0.99
+        with pytest.raises(FgaValidationException):
+            credentials.validate_credentials_config()
+
+    def test_validate_credentials_config_without_refresh_config(self):
+        self._credentials(None).validate_credentials_config()

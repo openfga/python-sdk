@@ -1,24 +1,30 @@
+import logging
 import threading
-import time
 
-from datetime import datetime, timedelta
-from unittest import IsolatedAsyncioTestCase
-from unittest.mock import patch
+from collections import deque
+from concurrent.futures import Future
+from datetime import datetime, timedelta, timezone
+from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest.mock import Mock, patch
 
 import urllib3
 
 from openfga_sdk._version import USER_AGENT
 from openfga_sdk.configuration import Configuration
-from openfga_sdk.constants import TOKEN_EXPIRY_THRESHOLD_BUFFER_IN_SEC
-from openfga_sdk.credentials import CredentialConfiguration, Credentials
+from openfga_sdk.credentials import (
+    CredentialConfiguration,
+    Credentials,
+    TokenRefreshConfiguration,
+)
 from openfga_sdk.exceptions import (
     AuthenticationError,
     RateLimitExceededError,
     ServiceException,
 )
-from openfga_sdk.oauth2_common import _TokenState
+from openfga_sdk.oauth2_common import new_token_state
 from openfga_sdk.sync import rest
 from openfga_sdk.sync.oauth2 import OAuth2Client
+from openfga_sdk.telemetry.metrics import TelemetryMetrics
 
 
 # Helper function to construct mock response
@@ -42,10 +48,8 @@ class TestOAuth2Client(IsolatedAsyncioTestCase):
         Test getting authentication header when method is client credentials
         """
         client = OAuth2Client(None)
-        client._token_state = _TokenState(
-            access_token="XYZ123",
-            expiry_time=datetime.now() + timedelta(seconds=3600),
-            expiry_buffer=0,
+        client._token_state = new_token_state(
+            "XYZ123", 3600, datetime.now(timezone.utc), TokenRefreshConfiguration()
         )
         auth_header = client.get_authentication_header(None)
         self.assertEqual(auth_header, {"Authorization": "Bearer XYZ123"})
@@ -73,13 +77,13 @@ class TestOAuth2Client(IsolatedAsyncioTestCase):
             ),
         )
         rest_client = rest.RESTClientObject(Configuration())
-        current_time = datetime.now()
+        current_time = datetime.now(timezone.utc)
         client = OAuth2Client(credentials)
         auth_header = client.get_authentication_header(rest_client)
         self.assertEqual(auth_header, {"Authorization": "Bearer AABBCCDD"})
         self.assertEqual(client._token_state.access_token, "AABBCCDD")
-        self.assertGreaterEqual(
-            client._token_state.expiry_time, current_time + timedelta(seconds=120)
+        self.assertGreater(
+            client._token_state.expires_at, current_time + timedelta(seconds=60)
         )
         expected_header = urllib3.response.HTTPHeaderDict(
             {
@@ -131,13 +135,13 @@ class TestOAuth2Client(IsolatedAsyncioTestCase):
             ),
         )
         rest_client = rest.RESTClientObject(Configuration())
-        current_time = datetime.now()
+        current_time = datetime.now(timezone.utc)
         client = OAuth2Client(credentials)
         auth_header = client.get_authentication_header(rest_client)
         self.assertEqual(auth_header, {"Authorization": "Bearer AABBCCDD"})
         self.assertEqual(client._token_state.access_token, "AABBCCDD")
-        self.assertGreaterEqual(
-            client._token_state.expiry_time, current_time + timedelta(seconds=120)
+        self.assertGreater(
+            client._token_state.expires_at, current_time + timedelta(seconds=60)
         )
         expected_header = urllib3.response.HTTPHeaderDict(
             {
@@ -190,13 +194,13 @@ class TestOAuth2Client(IsolatedAsyncioTestCase):
             ),
         )
         rest_client = rest.RESTClientObject(Configuration())
-        current_time = datetime.now()
+        current_time = datetime.now(timezone.utc)
         client = OAuth2Client(credentials)
         auth_header = client.get_authentication_header(rest_client)
         self.assertEqual(auth_header, {"Authorization": "Bearer AABBCCDD"})
         self.assertEqual(client._token_state.access_token, "AABBCCDD")
-        self.assertGreaterEqual(
-            client._token_state.expiry_time, current_time + timedelta(seconds=120)
+        self.assertGreater(
+            client._token_state.expires_at, current_time + timedelta(seconds=60)
         )
         expected_header = urllib3.response.HTTPHeaderDict(
             {
@@ -277,10 +281,11 @@ class TestOAuth2Client(IsolatedAsyncioTestCase):
         rest_client = rest.RESTClientObject(Configuration())
         client = OAuth2Client(credentials)
 
-        client._token_state = _TokenState(
-            access_token="XYZ123",
-            expiry_time=datetime.now() - timedelta(seconds=240),
-            expiry_buffer=0,
+        client._token_state = new_token_state(
+            "XYZ123",
+            100,
+            datetime.now(timezone.utc) - timedelta(seconds=240),
+            TokenRefreshConfiguration(),
         )
 
         with self.assertRaises(AuthenticationError):
@@ -616,95 +621,6 @@ This is not a JSON response
         rest_client.close()
 
     @patch.object(rest.RESTClientObject, "request")
-    @patch("openfga_sdk.sync.oauth2.random")
-    def test_get_authentication_refreshes_near_expiry_token(
-        self, mock_random, mock_request
-    ):
-        """
-        Token close to expiry (within buffer window) should trigger a proactive refresh
-        """
-        mock_random.random.return_value = 0
-        short_lived_secs = max(1, TOKEN_EXPIRY_THRESHOLD_BUFFER_IN_SEC - 1)
-
-        mock_request.side_effect = [
-            mock_response(
-                f'{{"expires_in": {short_lived_secs}, "access_token": "short-lived-token"}}',
-                200,
-            ),
-            mock_response(
-                '{"expires_in": 3600, "access_token": "refreshed-token"}',
-                200,
-            ),
-        ]
-
-        credentials = Credentials(
-            method="client_credentials",
-            configuration=CredentialConfiguration(
-                client_id="myclientid",
-                client_secret="mysecret",
-                api_issuer="issuer.fga.example",
-                api_audience="myaudience",
-            ),
-        )
-        rest_client = rest.RESTClientObject(Configuration())
-        client = OAuth2Client(credentials)
-
-        header1 = client.get_authentication_header(rest_client)
-        header2 = client.get_authentication_header(rest_client)
-
-        self.assertEqual(header1, {"Authorization": "Bearer short-lived-token"})
-        self.assertEqual(header2, {"Authorization": "Bearer refreshed-token"})
-        self.assertEqual(mock_request.call_count, 2)
-
-        rest_client.close()
-
-    def test_concurrent_requests_only_fetch_token_once(self):
-        """
-        Multiple concurrent threads while the token is invalid should result in
-        only one token fetch — subsequent threads wait on the lock and reuse
-        the token obtained by the first.
-        """
-        obtain_calls = []
-
-        credentials = Credentials(
-            method="client_credentials",
-            configuration=CredentialConfiguration(
-                client_id="myclientid",
-                client_secret="mysecret",
-                api_issuer="issuer.fga.example",
-                api_audience="myaudience",
-            ),
-        )
-        oauth_client = OAuth2Client(credentials)
-
-        def mock_obtain_token(client):
-            obtain_calls.append(1)
-            time.sleep(0.05)  # hold the lock briefly so other threads queue up
-            oauth_client._token_state = _TokenState(
-                access_token="concurrent-token",
-                expiry_time=datetime.now() + timedelta(seconds=3600),
-                expiry_buffer=300,
-            )
-
-        results = []
-
-        def call():
-            results.append(oauth_client.get_authentication_header(None))
-
-        with patch.object(oauth_client, "_obtain_token", side_effect=mock_obtain_token):
-            threads = [threading.Thread(target=call) for _ in range(5)]
-            for t in threads:
-                t.start()
-            for t in threads:
-                t.join()
-
-        self.assertEqual(len(results), 5)
-        self.assertEqual(len(obtain_calls), 1)
-        self.assertTrue(
-            all(r == {"Authorization": "Bearer concurrent-token"} for r in results)
-        )
-
-    @patch.object(rest.RESTClientObject, "request")
     def test_get_authentication_with_scopes_no_audience(self, mock_request):
         """
         Test that scope is sent and audience is omitted when only scopes are provided
@@ -754,3 +670,747 @@ This is not a JSON response
             },
         )
         rest_client.close()
+
+
+# ---------------------------------------------------------------------------
+# Token lifecycle with a controlled clock
+#
+# With expires_in=1000, ratio 0.8, jitter from a random() of 0 and the default
+# 60 second cutoff, a token received at t=0 has:
+#   refresh_at 776, expires_at 970, age guard 30
+# ---------------------------------------------------------------------------
+
+BASE = datetime(2030, 1, 1, tzinfo=timezone.utc)
+WAIT = 10
+
+
+class FakeClock:
+    def __init__(self, seconds=0.0):
+        self.now = BASE + timedelta(seconds=seconds)
+
+    def __call__(self):
+        return self.now
+
+    def set(self, seconds):
+        self.now = BASE + timedelta(seconds=seconds)
+
+
+def at(seconds):
+    return BASE + timedelta(seconds=seconds)
+
+
+def ok(token="T2", expires_in=1000):
+    return lambda: mock_response(
+        f'{{"access_token": "{token}", "expires_in": {expires_in}}}', 200
+    )
+
+
+def server_error():
+    return ServiceException(http_resp=mock_response('{"code": "internal_error"}', 500))
+
+
+def refused():
+    # A non-2xx response that is returned rather than raised
+    return lambda: mock_response('{"reason": "Unauthorized"}', 403)
+
+
+class TokenServer:
+    """
+    A fake token endpoint. Outcomes are used in order, then `default`. Set `gate`
+    to an Event to hold every request until it is set.
+    """
+
+    def __init__(self, *outcomes, default=None):
+        self.outcomes = deque(outcomes)
+        self.default = default or ok()
+        self.calls = 0
+        self.threads = []
+        self.gate = None
+        self.started = threading.Event()
+        self._lock = threading.Lock()
+
+    def __call__(self, *args, **kwargs):
+        with self._lock:
+            self.calls += 1
+            outcome = self.outcomes.popleft() if self.outcomes else self.default
+            self.threads.append(threading.current_thread())
+        self.started.set()
+        if self.gate is not None:
+            assert self.gate.wait(WAIT), "token request was never released"
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome()
+
+
+class CountingFuture(Future):
+    """
+    Counts the callers that wait on an exchange, so a test can release the exchange
+    only after every waiter has joined it. The first `interrupted` waiters are
+    interrupted while waiting.
+    """
+
+    target = 0
+    interrupted = 0
+    entered = 0
+    joined = threading.Event()
+    _guard = threading.Lock()
+
+    @classmethod
+    def reset(cls, target, interrupted=0):
+        cls.target = target
+        cls.interrupted = interrupted
+        cls.entered = 0
+        cls.joined = threading.Event()
+
+    def result(self, timeout=None):
+        with self._guard:
+            type(self).entered += 1
+            number = type(self).entered
+            if number >= type(self).target:
+                type(self).joined.set()
+        if number <= type(self).interrupted:
+            raise KeyboardInterrupt
+        return super().result(timeout)
+
+
+def credentials(**refresh):
+    return Credentials(
+        method="client_credentials",
+        configuration=CredentialConfiguration(
+            client_id="myclientid",
+            client_secret="mysecret",
+            api_issuer="issuer.fga.example",
+            api_audience="myaudience",
+            token_refresh_config=TokenRefreshConfiguration(**refresh)
+            if refresh
+            else None,
+        ),
+    )
+
+
+def make_client(seconds=0.0, max_retry=0, **refresh):
+    configuration = Configuration()
+    configuration.retry_params.max_retry = max_retry
+    configuration.retry_params.min_wait_in_ms = 1
+    client = OAuth2Client(credentials(**refresh), configuration)
+    client._clock = FakeClock(seconds)
+    client._random = lambda: 0.0
+    return client
+
+
+def rest_client_for(server):
+    return Mock(request=server)
+
+
+def background_threads():
+    return [t for t in threading.enumerate() if t.name == "openfga-token-refresh"]
+
+
+def join_background():
+    for thread in background_threads():
+        thread.join(WAIT)
+        assert not thread.is_alive(), "background refresh did not finish"
+
+
+def run_in_threads(count, target):
+    """Run target(index) on `count` threads; return (results, errors) lists"""
+    results, errors = [], []
+
+    def run(index):
+        try:
+            results.append(target(index))
+        except BaseException as err:  # noqa: BLE001 - the test inspects it
+            errors.append(err)
+
+    threads = [threading.Thread(target=run, args=(i,)) for i in range(count)]
+    for thread in threads:
+        thread.start()
+    return threads, results, errors
+
+
+def join_all(threads):
+    for thread in threads:
+        thread.join(WAIT)
+        assert not thread.is_alive(), "test thread did not finish"
+
+
+class TokenLifecycleTestCase(TestCase):
+    def setUp(self):
+        patcher = patch.object(TelemetryMetrics, "credentialsRequest")
+        self.counter_ok = patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = patch.object(TelemetryMetrics, "credentialsRequestFailed")
+        self.counter_failed = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def tearDown(self):
+        join_background()
+
+    def primed(self, server=None, **kwargs):
+        """A client holding token T1, received at t=0, with `server` as its endpoint"""
+        server = server or TokenServer(ok("T1"))
+        client = make_client(**kwargs)
+        rest_client = rest_client_for(server)
+        self.assertEqual(client.get_access_token(rest_client), "T1")
+        server.calls = 0
+        server.threads = []
+        server.started.clear()
+        return client, rest_client, server
+
+
+class TestTokenState(TokenLifecycleTestCase):
+    def test_1_before_the_refresh_point_no_request_is_made(self):
+        client, rest_client, server = self.primed()
+        client._clock.set(775)
+
+        self.assertEqual(client.get_access_token(rest_client), "T1")
+        self.assertEqual(server.calls, 0)
+        self.assertEqual(background_threads(), [])
+
+    def test_stored_state_comes_from_the_receive_time(self):
+        client, rest_client, server = self.primed()
+        state = client._token_state
+
+        self.assertEqual(state.received_at, at(0))
+        self.assertEqual(state.refresh_at, at(776))
+        self.assertEqual(state.expires_at, at(970))
+        self.assertEqual(state.age_guard, timedelta(seconds=30))
+        self.assertFalse(state.is_retry)
+
+    def test_39_short_tokens_keep_fractional_durations(self):
+        client = make_client(seconds=10.4, jitter_ratio=0)
+        server = TokenServer(ok("T1", expires_in=5))
+        client.get_access_token(rest_client_for(server))
+        state = client._token_state
+
+        self.assertEqual(state.refresh_at, at(12.4))
+        self.assertEqual(state.expires_at, at(12.9))
+        self.assertEqual(state.age_guard, timedelta(seconds=1.25))
+
+        client._clock.set(10.4 + 1.24)
+        self.assertFalse(client.discard_if_past_age_guard("T1"))
+        self.assertIsNotNone(client._token_state)
+        client._clock.set(10.4 + 1.25)
+        self.assertTrue(client.discard_if_past_age_guard("T1"))
+        self.assertIsNone(client._token_state)
+
+    def test_18_age_guard_boundary(self):
+        client = make_client()
+        server = TokenServer(ok("T1", expires_in=60))
+        client.get_access_token(rest_client_for(server))
+        self.assertEqual(client._token_state.age_guard, timedelta(seconds=15))
+
+        client._clock.set(14.999)
+        self.assertFalse(client.discard_if_past_age_guard("T1"))
+        client._clock.set(15)
+        self.assertTrue(client.discard_if_past_age_guard("T1"))
+        self.assertIsNone(client._token_state)
+
+    def test_discard_ignores_a_token_that_was_already_replaced(self):
+        client, rest_client, server = self.primed()
+        client._clock.set(500)
+
+        self.assertTrue(client.discard_if_past_age_guard("OTHER"))
+        self.assertEqual(client._token_state.access_token, "T1")
+
+    def test_discard_with_no_token_counts_as_discarded(self):
+        client = make_client()
+        self.assertTrue(client.discard_if_past_age_guard("T1"))
+
+    def test_41_a_clock_set_back_discards_the_token(self):
+        client, rest_client, server = self.primed(seconds=1000)
+        client._clock.set(500)
+
+        self.assertTrue(client.discard_if_past_age_guard("T1"))
+        self.assertIsNone(client._token_state)
+
+    def test_get_authentication_header_wraps_get_access_token(self):
+        client, rest_client, server = self.primed()
+        self.assertEqual(
+            client.get_authentication_header(rest_client),
+            {"Authorization": "Bearer T1"},
+        )
+
+    def test_35_a_response_without_expires_in_fails_the_exchange(self):
+        for body in [
+            '{"access_token": "T1"}',
+            '{"access_token": "T1", "expires_in": 0}',
+        ]:
+            client = make_client()
+            server = TokenServer(lambda body=body: mock_response(body, 200))
+            with self.assertRaises(AuthenticationError):
+                client.get_access_token(rest_client_for(server))
+            self.assertIsNone(client._token_state)
+            self.assertIsNone(client._exchange)
+
+
+class TestBackgroundRefresh(TokenLifecycleTestCase):
+    def test_2_the_call_returns_at_once_and_the_exchange_runs_on_a_daemon_thread(self):
+        client, rest_client, server = self.primed()
+        server.gate = threading.Event()
+        client._clock.set(800)
+
+        self.assertEqual(client.get_access_token(rest_client), "T1")
+
+        self.assertTrue(server.started.wait(WAIT))
+        threads = background_threads()
+        self.assertEqual(len(threads), 1)
+        self.assertTrue(threads[0].daemon)
+        self.assertIs(server.threads[0], threads[0])
+        # Still running, and a second call at the refresh point starts nothing more
+        self.assertEqual(client.get_access_token(rest_client), "T1")
+        self.assertEqual(server.calls, 1)
+
+        server.gate.set()
+        join_background()
+        self.assertEqual(client.get_access_token(rest_client), "T2")
+        self.assertEqual(server.calls, 1)
+        self.assertIsNone(client._exchange)
+        self.assertEqual(client._token_state.received_at, at(800))
+
+    def test_34_the_same_token_comes_back_with_a_new_lifetime(self):
+        server = TokenServer(ok("T1"), ok("T1", expires_in=170))
+        client, rest_client, server = self.primed(server)
+        client._clock.set(800)
+
+        self.assertEqual(client.get_access_token(rest_client), "T1")
+        join_background()
+
+        state = client._token_state
+        self.assertEqual(state.access_token, "T1")
+        self.assertEqual(state.received_at, at(800))
+        self.assertEqual(state.expires_at, at(800 + 140))
+        self.assertEqual(state.age_guard, timedelta(seconds=30))
+        self.assertEqual(client.get_access_token(rest_client), "T1")
+
+    def test_6_a_failed_refresh_keeps_the_token_and_backs_off_to_half_the_time(self):
+        client, rest_client, server = self.primed(
+            TokenServer(ok("T1"), server_error(), server_error())
+        )
+        client._clock.set(800)
+
+        self.assertEqual(client.get_access_token(rest_client), "T1")
+        join_background()
+
+        state = client._token_state
+        self.assertEqual(state.access_token, "T1")
+        self.assertTrue(state.is_retry)
+        self.assertEqual(state.refresh_at, at(885))  # 800 + (970 - 800) / 2
+        self.assertEqual(state.expires_at, at(970))
+        self.assertIsNone(client._exchange)
+
+        # No attempt before the retry is due, then one at 885
+        client._clock.set(884)
+        self.assertEqual(client.get_access_token(rest_client), "T1")
+        self.assertEqual(background_threads(), [])
+        client._clock.set(885)
+        self.assertEqual(client.get_access_token(rest_client), "T1")
+        join_background()
+        self.assertEqual(server.calls, 2)
+
+    def test_7_a_retry_inside_the_cutoff_is_deferred_until_the_token_expires(self):
+        client, rest_client, server = self.primed(
+            TokenServer(ok("T1"), server_error(), server_error())
+        )
+        client._clock.set(800)
+        client.get_access_token(rest_client)
+        join_background()
+        client._clock.set(885)
+        client.get_access_token(rest_client)
+        join_background()
+
+        # 885 + (970 - 885) / 2 = 927.5 is inside the last 60 seconds
+        state = client._token_state
+        self.assertEqual(state.refresh_at, state.expires_at)
+        self.assertTrue(state.is_retry)
+
+        for moment in (900, 927.5, 969):
+            client._clock.set(moment)
+            self.assertEqual(client.get_access_token(rest_client), "T1")
+        self.assertEqual(background_threads(), [])
+        self.assertEqual(server.calls, 2)
+
+        # At expiry the next call waits for a new token
+        client._clock.set(970)
+        self.assertEqual(client.get_access_token(rest_client), "T2")
+        self.assertEqual(server.calls, 3)
+
+    def test_7_a_retry_reached_first_inside_the_cutoff_starts_no_exchange(self):
+        client, rest_client, server = self.primed(TokenServer(ok("T1"), server_error()))
+        client._clock.set(800)
+        client.get_access_token(rest_client)
+        join_background()
+        self.assertEqual(client._token_state.refresh_at, at(885))
+        self.assertEqual(server.calls, 1)
+
+        client._clock.set(915)  # the retry is due, but 970 - 915 is inside the cutoff
+        self.assertEqual(client.get_access_token(rest_client), "T1")
+
+        self.assertEqual(background_threads(), [])
+        self.assertEqual(server.calls, 1)
+        self.assertEqual(client._token_state.refresh_at, at(970))
+
+    def test_7_a_first_attempt_reached_inside_the_cutoff_still_starts(self):
+        client, rest_client, server = self.primed()
+        client._clock.set(950)
+
+        self.assertEqual(client.get_access_token(rest_client), "T1")
+        join_background()
+
+        self.assertEqual(server.calls, 1)
+        self.assertEqual(client.get_access_token(rest_client), "T2")
+
+    def test_7_a_retry_that_succeeds_replaces_the_token(self):
+        client, rest_client, server = self.primed(
+            TokenServer(ok("T1"), server_error(), ok("T3"))
+        )
+        client._clock.set(800)
+        client.get_access_token(rest_client)
+        join_background()
+        client._clock.set(885)
+        client.get_access_token(rest_client)
+        join_background()
+
+        client._clock.set(886)
+        self.assertEqual(client.get_access_token(rest_client), "T3")
+        self.assertFalse(client._token_state.is_retry)
+
+    def test_14_background_requests_retry_like_foreground_requests(self):
+        client, rest_client, server = self.primed(
+            TokenServer(ok("T1"), server_error(), server_error(), ok("T2")),
+            max_retry=2,
+        )
+        client._clock.set(800)
+
+        with patch("time.sleep") as sleep:
+            client.get_access_token(rest_client)
+            join_background()
+
+        self.assertEqual(server.calls, 3)
+        self.assertEqual(sleep.call_count, 2)
+        self.assertEqual(client.get_access_token(rest_client), "T2")
+
+    def test_15_an_exchange_failing_before_the_request_returns_clears_its_record(self):
+        client, rest_client, server = self.primed()
+        client._clock.set(800)
+
+        with patch.object(client, "_request_token", side_effect=RuntimeError("boom")):
+            self.assertEqual(client.get_access_token(rest_client), "T1")
+            join_background()
+
+        self.assertIsNone(client._exchange)
+        self.assertEqual(client._token_state.refresh_at, at(885))
+        self.assertEqual(client.get_access_token(rest_client), "T1")
+
+    def test_40_a_response_that_cannot_be_stored_fails_like_any_other(self):
+        client, rest_client, server = self.primed(
+            TokenServer(ok("T1"), ok("HUGE", expires_in=10**15))
+        )
+        server.gate = threading.Event()
+        client._clock.set(800)
+
+        client.get_access_token(rest_client)
+        self.assertTrue(server.started.wait(WAIT))
+        # Until the exchange has backed off, no second one starts
+        self.assertEqual(client.get_access_token(rest_client), "T1")
+        self.assertEqual(server.calls, 1)
+        server.gate.set()
+        join_background()
+
+        state = client._token_state
+        self.assertEqual(state.access_token, "T1")
+        self.assertEqual(state.expires_at, at(970))
+        self.assertEqual(state.refresh_at, at(885))
+        self.assertIsNone(client._exchange)
+        self.counter_failed.assert_called_once()
+
+    def test_40_in_the_foreground_the_caller_gets_the_error(self):
+        client = make_client()
+        server = TokenServer(ok("HUGE", expires_in=10**15))
+
+        with self.assertRaises(OverflowError):
+            client.get_access_token(rest_client_for(server))
+
+        self.assertIsNone(client._token_state)
+        self.assertIsNone(client._exchange)
+        self.assertEqual(client.get_access_token(rest_client_for(TokenServer())), "T2")
+
+    def test_exchange_runs_on_the_owner_thread_in_the_foreground(self):
+        client = make_client()
+        server = TokenServer()
+
+        client.get_access_token(rest_client_for(server))
+
+        self.assertEqual(server.threads, [threading.current_thread()])
+        self.assertEqual(background_threads(), [])
+
+
+class TestForegroundExchange(TokenLifecycleTestCase):
+    def test_8_with_no_token_the_call_gets_the_error_and_the_next_call_starts_over(
+        self,
+    ):
+        client = make_client()
+        server = TokenServer(refused(), ok("T1"))
+        rest_client = rest_client_for(server)
+
+        with self.assertRaises(AuthenticationError):
+            client.get_access_token(rest_client)
+        self.assertIsNone(client._exchange)
+
+        self.assertEqual(client.get_access_token(rest_client), "T1")
+        self.assertEqual(server.calls, 2)
+
+    def test_8_an_expired_token_makes_the_call_wait_for_a_new_one(self):
+        client, rest_client, server = self.primed()
+        client._clock.set(970)
+
+        self.assertEqual(client.get_access_token(rest_client), "T2")
+        self.assertEqual(server.calls, 1)
+        self.assertEqual(server.threads, [threading.current_thread()])
+
+    def test_8_a_failed_exchange_with_an_expired_token_leaves_the_state_alone(self):
+        client, rest_client, server = self.primed(TokenServer(ok("T1"), refused()))
+        before = client._token_state
+        client._clock.set(1500)
+
+        with self.assertRaises(AuthenticationError):
+            client.get_access_token(rest_client)
+
+        self.assertIs(client._token_state, before)
+        self.assertIsNone(client._exchange)
+
+    def _waiters_at_expiry(self, server, count):
+        """
+        Start a background refresh, let the token expire while it runs, then have
+        `count` calls arrive and wait for it. Returns the (results, errors) of the calls.
+        """
+        client, rest_client, server = self.primed(server)
+        server.gate = threading.Event()
+        client._clock.set(800)
+        CountingFuture.reset(target=count)
+        with patch("openfga_sdk.sync.oauth2.Future", CountingFuture):
+            client.get_access_token(rest_client)
+            self.assertTrue(server.started.wait(WAIT))
+            client._clock.set(971)
+            threads, results, errors = run_in_threads(
+                count, lambda _: client.get_access_token(rest_client)
+            )
+            self.assertTrue(CountingFuture.joined.wait(WAIT))
+            self.assertEqual(results, [])
+            server.gate.set()
+            join_all(threads)
+        self.assertEqual(server.calls, 1)
+        return results, errors
+
+    def test_9_calls_after_expiry_wait_for_the_running_background_exchange(self):
+        results, errors = self._waiters_at_expiry(None, 3)
+
+        self.assertEqual(results, ["T2"] * 3)
+        self.assertEqual(errors, [])
+
+    def test_9_if_that_exchange_fails_they_get_the_error(self):
+        results, errors = self._waiters_at_expiry(
+            TokenServer(ok("T1"), server_error()), 2
+        )
+
+        self.assertEqual(results, [])
+        self.assertEqual(len(errors), 2)
+        self.assertTrue(all(isinstance(e, ServiceException) for e in errors))
+
+    def test_13_the_exchange_is_open_until_its_last_attempt(self):
+        client = make_client(max_retry=1)
+        server = TokenServer(
+            urllib3.exceptions.ReadTimeoutError(None, "x", "t"), ok("T1")
+        )
+        rest_client = rest_client_for(server)
+        retrying = threading.Event()
+        release = threading.Event()
+
+        def sleeper(_seconds):
+            retrying.set()
+            assert release.wait(WAIT)
+
+        CountingFuture.reset(target=1)
+        with (
+            patch("openfga_sdk.sync.oauth2.Future", CountingFuture),
+            patch("time.sleep", side_effect=sleeper),
+        ):
+            threads, results, errors = run_in_threads(
+                1, lambda _: client.get_access_token(rest_client)
+            )
+            self.assertTrue(retrying.wait(WAIT))
+            self.assertIsNotNone(client._exchange)  # still open between attempts
+            joiners, joined_results, joined_errors = run_in_threads(
+                1, lambda _: client.get_access_token(rest_client)
+            )
+            self.assertTrue(CountingFuture.joined.wait(WAIT))
+            release.set()
+            join_all(threads + joiners)
+
+        self.assertEqual(results + joined_results, ["T1", "T1"])
+        self.assertEqual(errors + joined_errors, [])
+        self.assertEqual(server.calls, 2)
+        self.assertIsNone(client._exchange)
+
+    def test_13_a_timed_out_request_without_retries_ends_the_exchange(self):
+        client = make_client()
+        server = TokenServer(urllib3.exceptions.ReadTimeoutError(None, "x", "t"))
+
+        with self.assertRaises(urllib3.exceptions.ReadTimeoutError):
+            client.get_access_token(rest_client_for(server))
+
+        self.assertIsNone(client._exchange)
+
+
+class TestConcurrency(TokenLifecycleTestCase):
+    def test_10_many_calls_at_the_refresh_point_make_one_request(self):
+        client, rest_client, server = self.primed()
+        server.gate = threading.Event()
+        client._clock.set(800)
+        barrier = threading.Barrier(8)
+
+        def call(_):
+            barrier.wait(WAIT)
+            return client.get_access_token(rest_client)
+
+        threads, results, errors = run_in_threads(8, call)
+        join_all(threads)  # none of them waits for the exchange
+
+        self.assertEqual(results, ["T1"] * 8)
+        self.assertEqual(errors, [])
+        self.assertTrue(server.started.wait(WAIT))
+        self.assertEqual(len(background_threads()), 1)
+        server.gate.set()
+        join_background()
+        self.assertEqual(server.calls, 1)
+
+    def test_11_many_calls_with_no_token_share_one_request_and_its_result(self):
+        client = make_client()
+        server = TokenServer(ok("T1"))
+        server.gate = threading.Event()
+        rest_client = rest_client_for(server)
+        CountingFuture.reset(target=7)
+
+        with patch("openfga_sdk.sync.oauth2.Future", CountingFuture):
+            threads, results, errors = run_in_threads(
+                8, lambda _: client.get_access_token(rest_client)
+            )
+            self.assertTrue(CountingFuture.joined.wait(WAIT))
+            server.gate.set()
+            join_all(threads)
+
+        self.assertEqual(results, ["T1"] * 8)
+        self.assertEqual(errors, [])
+        self.assertEqual(server.calls, 1)
+
+    def test_11_and_share_its_error_without_asking_again(self):
+        client = make_client()
+        server = TokenServer(refused())
+        server.gate = threading.Event()
+        rest_client = rest_client_for(server)
+        CountingFuture.reset(target=7)
+
+        with patch("openfga_sdk.sync.oauth2.Future", CountingFuture):
+            threads, results, errors = run_in_threads(
+                8, lambda _: client.get_access_token(rest_client)
+            )
+            self.assertTrue(CountingFuture.joined.wait(WAIT))
+            server.gate.set()
+            join_all(threads)
+
+        self.assertEqual(results, [])
+        self.assertEqual(len(errors), 8)
+        self.assertTrue(all(isinstance(e, AuthenticationError) for e in errors))
+        self.assertEqual(server.calls, 1)
+        self.assertEqual(len({id(e) for e in errors}), 1)  # the very same error
+        self.counter_failed.assert_called_once()
+
+    def test_12_an_interrupted_waiter_does_not_stop_the_exchange(self):
+        client = make_client()
+        server = TokenServer(ok("T1"))
+        server.gate = threading.Event()
+        rest_client = rest_client_for(server)
+        CountingFuture.reset(target=4, interrupted=1)
+
+        with patch("openfga_sdk.sync.oauth2.Future", CountingFuture):
+            threads, results, errors = run_in_threads(
+                5, lambda _: client.get_access_token(rest_client)
+            )
+            self.assertTrue(CountingFuture.joined.wait(WAIT))
+            server.gate.set()
+            join_all(threads)
+
+        self.assertEqual(results, ["T1"] * 4)
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], KeyboardInterrupt)
+        self.assertEqual(server.calls, 1)
+        self.assertEqual(client._token_state.access_token, "T1")
+
+
+class TestTelemetryAndLogging(TokenLifecycleTestCase):
+    def test_32_a_successful_exchange_counts_one_success(self):
+        client = make_client(max_retry=1)
+        server = TokenServer(server_error(), ok("T1"))
+
+        with patch("time.sleep"):
+            client.get_access_token(rest_client_for(server))
+
+        self.assertEqual(server.calls, 2)
+        self.counter_ok.assert_called_once()
+        self.counter_failed.assert_not_called()
+
+    def test_32_a_failed_foreground_exchange_counts_once_and_logs_nothing(self):
+        client = make_client(max_retry=2)
+        server = TokenServer(server_error(), server_error(), server_error())
+
+        with patch("time.sleep"):
+            with self.assertNoLogs("openfga_sdk.sync.oauth2", logging.WARNING):
+                with self.assertRaises(ServiceException):
+                    client.get_access_token(rest_client_for(server))
+
+        self.assertEqual(server.calls, 3)
+        self.counter_failed.assert_called_once()
+        self.counter_ok.assert_not_called()
+        attributes = self.counter_failed.call_args.kwargs["attributes"]
+        self.assertIn("myclientid", attributes.values())
+
+    def test_32_a_failed_background_exchange_logs_one_warning(self):
+        client, rest_client, server = self.primed(TokenServer(ok("T1"), server_error()))
+        self.counter_ok.reset_mock()
+        client._clock.set(800)
+
+        with self.assertLogs("openfga_sdk.sync.oauth2", logging.WARNING) as logs:
+            client.get_access_token(rest_client)
+            join_background()
+
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn("ServiceException", logs.output[0])
+        self.assertNotIn("mysecret", logs.output[0])
+        self.counter_failed.assert_called_once()
+        self.counter_ok.assert_not_called()
+
+    def test_32_an_interrupt_is_neither_counted_nor_logged(self):
+        client = make_client()
+        server = TokenServer(KeyboardInterrupt())
+
+        with self.assertNoLogs("openfga_sdk.sync.oauth2", logging.WARNING):
+            with self.assertRaises(KeyboardInterrupt):
+                client.get_access_token(rest_client_for(server))
+
+        self.counter_failed.assert_not_called()
+        self.assertIsNone(client._exchange)
+
+    def test_32_a_background_exchange_that_dies_of_an_interrupt_is_not_counted(self):
+        client, rest_client, server = self.primed(
+            TokenServer(ok("T1"), KeyboardInterrupt())
+        )
+        client._clock.set(800)
+        crashes = []
+
+        with patch.object(threading, "excepthook", crashes.append):
+            client.get_access_token(rest_client)
+            join_background()
+
+        self.assertEqual(crashes, [])
+        self.counter_failed.assert_not_called()
+        self.assertEqual(client._token_state.refresh_at, at(885))
