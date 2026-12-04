@@ -116,6 +116,7 @@ def test_telemetry_metrics_configuration_default_initialization():
     metrics_config = TelemetryMetricsConfiguration()
 
     assert metrics_config.fga_client_credentials_request is None
+    assert metrics_config.fga_client_credentials_request_failed is None
     assert metrics_config.fga_client_query_duration is None
     assert metrics_config.fga_client_request_duration is None
 
@@ -282,9 +283,10 @@ def test_default_telemetry_metrics_configuration():
     metrics_config = TelemetryMetricsConfiguration.getSdkDefaults()
 
     assert isinstance(metrics_config, dict)
-    assert len(metrics_config) == 7
+    assert len(metrics_config) == 8
 
     assert TelemetryCounters.fga_client_credentials_request in metrics_config
+    assert TelemetryCounters.fga_client_credentials_request_failed in metrics_config
     assert TelemetryHistograms.fga_client_query_duration in metrics_config
     assert TelemetryHistograms.fga_client_request_duration in metrics_config
     assert TelemetryCounters.fga_client_batch_check_checks_requested in metrics_config
@@ -318,3 +320,19 @@ def test_default_telemetry_metric_configuration():
     assert metric_config[TelemetryAttributes.url_scheme] is True
     assert metric_config[TelemetryAttributes.url_full] is True
     assert metric_config[TelemetryAttributes.user_agent_original] is True
+
+
+def test_telemetry_metrics_configuration_credentials_request_failed():
+    custom_config = TelemetryMetricConfiguration()
+    metrics_config = TelemetryMetricsConfiguration(
+        fga_client_credentials_request_failed=custom_config
+    )
+
+    assert metrics_config.fga_client_credentials_request_failed is custom_config
+
+    new_config = TelemetryMetricConfiguration()
+    metrics_config.fga_client_credentials_request_failed = new_config
+    assert metrics_config.fga_client_credentials_request_failed is new_config
+
+    metrics_config.clear()
+    assert metrics_config.fga_client_credentials_request_failed is None

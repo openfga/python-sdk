@@ -165,3 +165,41 @@ def test_batch_check_merge_counters_are_on_by_default(mock_get_meter):
             "attributes": {**expected, "fga-client.model_cache.result": "miss"},
         },
     ]
+
+
+@patch("openfga_sdk.telemetry.metrics.get_meter")
+def test_credentials_request_failed_counter(mock_get_meter):
+    mock_meter = MagicMock(spec=Meter)
+    mock_counter = MagicMock(spec=Counter)
+    mock_get_meter.return_value = mock_meter
+    mock_meter.create_counter.return_value = mock_counter
+
+    telemetry = TelemetryMetrics()
+    configuration = TelemetryConfiguration(TelemetryConfiguration.getSdkDefaults())
+
+    telemetry.credentialsRequestFailed(
+        attributes={
+            TelemetryAttributes.fga_client_request_client_id: "client",
+            TelemetryAttributes.fga_client_request_store_id: "store",
+        },
+        configuration=configuration,
+    )
+
+    mock_meter.create_counter.assert_called_once_with(
+        name="fga-client.credentials.request.failed",
+        unit=TelemetryCounters.fga_client_credentials_request_failed.unit,
+        description=TelemetryCounters.fga_client_credentials_request_failed.description,
+    )
+    mock_counter.add.assert_called_once()
+    assert mock_counter.add.call_args.kwargs["amount"] == 1
+    assert (
+        mock_counter.add.call_args.kwargs["attributes"]["fga-client.request.client_id"]
+        == "client"
+    )
+
+    # Not configured, so not recorded
+    mock_counter.add.reset_mock()
+    telemetry.credentialsRequestFailed(
+        configuration=TelemetryConfiguration({"metrics": {}})
+    )
+    mock_counter.add.assert_not_called()

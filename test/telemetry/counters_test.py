@@ -23,6 +23,13 @@ def test_telemetry_counters_default_values():
     )
 
 
+def test_telemetry_counters_credentials_request_failed():
+    counter = TelemetryCounters.fga_client_credentials_request_failed
+
+    assert counter.name == "fga-client.credentials.request.failed"
+    assert counter in TelemetryCounters.getAll()
+
+
 def test_telemetry_counters_custom_counter():
     custom_counter = TelemetryCounter(
         name="fga-client.custom.counter",
