@@ -105,9 +105,10 @@ END_COMMIT_OVERRIDE
 
 ### Breaking changes
 
-Mark the type with `!` and add a `BREAKING CHANGE:` footer. PRs are squash-merged, and a
-single-commit PR's squash title defaults to the commit title, not the PR title. Put the `!`
-in both, and check the squash dialog shows it and the footer before merging:
+Mark the type with `!` and add a `BREAKING CHANGE:` footer. PRs land through a squash
+merge queue, which always uses the PR title as the commit title and builds the body from
+the PR's commit messages. Put the `!` in the PR title and the footer in a commit message,
+not the PR description:
 
 ```
 feat!: remove the Foo option
