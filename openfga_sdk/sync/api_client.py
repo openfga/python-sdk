@@ -7,6 +7,7 @@ import re
 import time
 import urllib
 
+from email.utils import parsedate_to_datetime
 from multiprocessing.pool import ThreadPool
 
 from dateutil.parser import parse  # type: ignore[import-untyped]
@@ -17,6 +18,7 @@ from openfga_sdk._version import USER_AGENT as DEFAULT_USER_AGENT
 from openfga_sdk.configuration import Configuration
 from openfga_sdk.constants import (
     MAX_BACKOFF_TIME_IN_SEC,
+    RETRY_AFTER_HEADER_NAME,
     RETRY_HEADER_MAX_ALLOWABLE_DURATION_IN_SEC,
 )
 from openfga_sdk.exceptions import (
@@ -37,6 +39,9 @@ def random_time(loop_count, min_wait_in_ms) -> float:
     """
     minimum = math.ceil(2**loop_count * min_wait_in_ms)
     maximum = math.ceil(2 ** (loop_count + 1) * min_wait_in_ms)
+    # randrange() raises on an empty range, e.g. when min_wait_in_ms is 0
+    if maximum <= minimum:
+        return minimum / 1000
     return random.randrange(minimum, maximum) / 1000
 
 
@@ -286,19 +291,20 @@ class ApiClient:
                     _streaming=_streaming,
                 )
             except (RateLimitExceededError, ServiceException) as e:
+                _telemetry_attributes = TelemetryAttributes.fromResponse(
+                    response=e,
+                    credentials=self.configuration.credentials,
+                    attributes=_telemetry_attributes,
+                    start=start,
+                )
+
+                self._telemetry.metrics.request(
+                    attributes=_telemetry_attributes,
+                    configuration=self.configuration.telemetry,
+                )
+
                 if retry < max_retry and e.status != 501:
-                    _telemetry_attributes = TelemetryAttributes.fromResponse(
-                        response=e.body.decode("utf-8"),
-                        credentials=self.configuration.credentials,
-                        attributes=_telemetry_attributes,
-                        start=start,
-                    )
-
-                    self._telemetry.metrics.request(
-                        attributes=_telemetry_attributes,
-                        configuration=self.configuration.telemetry,
-                    )
-
+                    wait_time_in_sec: float
                     try:
                         wait_time_in_sec = self._parse_retry_after_header(e.header)
                     except ValueError:
@@ -308,7 +314,8 @@ class ApiClient:
 
                     time.sleep(wait_time_in_sec)
                     continue
-                e.body = e.body.decode("utf-8")
+                if isinstance(e.body, (bytes, bytearray)):
+                    e.body = bytes(e.body).decode("utf-8", errors="replace")
                 response_type = response_types_map.get(e.status, None)
                 if response_type is not None:
                     e.parsed_exception = self.__deserialize(
@@ -327,8 +334,26 @@ class ApiClient:
                     if isinstance(operation_name, str):
                         e.operation_name = operation_name.lower()
                 raise
+            except rest.NETWORK_ERRORS:
+                _telemetry_attributes = TelemetryAttributes.fromResponse(
+                    credentials=self.configuration.credentials,
+                    attributes=_telemetry_attributes,
+                    start=start,
+                )
+
+                self._telemetry.metrics.request(
+                    attributes=_telemetry_attributes,
+                    configuration=self.configuration.telemetry,
+                )
+
+                if retry == max_retry:
+                    raise
+
+                time.sleep(min(random_time(retry, min_wait_in_ms), max_wait_in_sec))
+                continue
             except ApiException as e:
-                e.body = e.body.decode("utf-8")
+                if isinstance(e.body, (bytes, bytearray)):
+                    e.body = bytes(e.body).decode("utf-8", errors="replace")
                 response_type = response_types_map.get(e.status, None)
                 if response_type is not None:
                     e.parsed_exception = self.__deserialize(
@@ -424,23 +449,24 @@ class ApiClient:
                 return (return_data, response_data.status, response_data.headers)
 
     def _parse_retry_after_header(self, headers) -> int:
-        retry_after_header = headers.get("retry-after")
+        retry_after_header = headers.get(RETRY_AFTER_HEADER_NAME.lower())
         if not retry_after_header:
             raise ValueError("Retry-After header is not present")
 
+        # RFC 9110: Retry-After is either delay-seconds or an HTTP-date
         try:
-            parsed_http_date = self.__deserialize_datetime(retry_after_header).replace(
-                tzinfo=datetime.timezone.utc
-            )
-            now = datetime.datetime.now(datetime.timezone.utc)
-            wait_time_in_sec = (parsed_http_date - now).total_seconds()
-        except ApiException:
             wait_time_in_sec = int(retry_after_header)
+        except ValueError:
+            try:
+                retry_at = parsedate_to_datetime(retry_after_header)
+            except (OverflowError, ValueError) as e:
+                raise ValueError("Retry-After header is invalid") from e
+            if retry_at.tzinfo is None:
+                retry_at = retry_at.replace(tzinfo=datetime.timezone.utc)
+            now = datetime.datetime.now(datetime.timezone.utc)
+            wait_time_in_sec = (retry_at - now).total_seconds()
 
-        if (
-            wait_time_in_sec > RETRY_HEADER_MAX_ALLOWABLE_DURATION_IN_SEC
-            or wait_time_in_sec < 1
-        ):
+        if not 1 <= wait_time_in_sec <= RETRY_HEADER_MAX_ALLOWABLE_DURATION_IN_SEC:
             raise ValueError("Retry-After header is invalid")
 
         return math.ceil(wait_time_in_sec)

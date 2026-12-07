@@ -1,9 +1,11 @@
 import asyncio
+import ssl
 
 from datetime import datetime, timedelta
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+import aiohttp
 import urllib3
 
 from openfga_sdk import rest
@@ -11,7 +13,11 @@ from openfga_sdk._version import USER_AGENT
 from openfga_sdk.configuration import Configuration
 from openfga_sdk.constants import TOKEN_EXPIRY_THRESHOLD_BUFFER_IN_SEC
 from openfga_sdk.credentials import CredentialConfiguration, Credentials
-from openfga_sdk.exceptions import AuthenticationError
+from openfga_sdk.exceptions import (
+    AuthenticationError,
+    RateLimitExceededError,
+    ServiceException,
+)
 from openfga_sdk.oauth2 import OAuth2Client
 from openfga_sdk.oauth2_common import _TokenState
 
@@ -222,8 +228,208 @@ This is not a JSON response
             await client.get_authentication_header(rest_client)
         await rest_client.close()
 
+    def _client_credentials(self):
+        return Credentials(
+            method="client_credentials",
+            configuration=CredentialConfiguration(
+                client_id="myclientid",
+                client_secret="mysecret",
+                api_issuer="issuer.fga.example",
+                api_audience="myaudience",
+            ),
+        )
+
+    @patch("asyncio.sleep")
     @patch.object(rest.RESTClientObject, "request")
-    async def test_get_authentication_retries_5xx_responses(self, mock_request):
+    async def test_get_authentication_retries_raised_429_and_5xx_errors(
+        self, mock_request, mock_sleep
+    ):
+        """
+        The REST client raises on 429 and 5xx responses, and those token requests should be retried
+        """
+        error_body = '{"code": "internal_error", "message": "Internal Server Error"}'
+        response_body = '{"expires_in": 120, "access_token": "AABBCCDD"}'
+
+        mock_request.side_effect = [
+            ServiceException(http_resp=mock_response(error_body, 500)),
+            RateLimitExceededError(http_resp=mock_response(error_body, 429)),
+            ServiceException(http_resp=mock_response(error_body, 503)),
+            mock_response(response_body, 200),
+        ]
+
+        configuration = Configuration()
+        configuration.retry_params.max_retry = 5
+        configuration.retry_params.min_wait_in_ms = 1
+
+        rest_client = rest.RESTClientObject(configuration)
+        client = OAuth2Client(self._client_credentials(), configuration)
+
+        auth_header = await client.get_authentication_header(rest_client)
+
+        self.assertEqual(mock_request.call_count, 4)
+        self.assertEqual(auth_header, {"Authorization": "Bearer AABBCCDD"})
+        # Exponential backoff from min_wait_in_ms=1: [1, 2), [2, 4), [4, 8) ms
+        waits = [call.args[0] for call in mock_sleep.call_args_list]
+        self.assertEqual(len(waits), 3)
+        for attempt, wait in enumerate(waits):
+            self.assertGreaterEqual(wait, 2**attempt / 1000)
+            self.assertLess(wait, 2 ** (attempt + 1) / 1000)
+        await rest_client.close()
+
+    @patch("asyncio.sleep")
+    @patch.object(rest.RESTClientObject, "request")
+    async def test_get_authentication_stops_retrying_after_max_retry(
+        self, mock_request, mock_sleep
+    ):
+        """
+        After max_retry retries, the last error is raised
+        """
+        error_body = '{"code": "internal_error", "message": "Internal Server Error"}'
+        mock_request.side_effect = [
+            ServiceException(http_resp=mock_response(error_body, 500)) for _ in range(3)
+        ]
+
+        configuration = Configuration()
+        configuration.retry_params.max_retry = 2
+        configuration.retry_params.min_wait_in_ms = 1
+
+        rest_client = rest.RESTClientObject(configuration)
+        client = OAuth2Client(self._client_credentials(), configuration)
+
+        with self.assertRaises(ServiceException):
+            await client.get_authentication_header(rest_client)
+
+        self.assertEqual(mock_request.call_count, 3)
+        self.assertEqual(mock_sleep.call_count, 2)
+        await rest_client.close()
+
+    @patch.object(rest.RESTClientObject, "request")
+    async def test_get_authentication_does_not_retry_501(self, mock_request):
+        """
+        A 501 (Not Implemented) response is not retried
+        """
+        error_body = '{"code": "not_implemented", "message": "Not Implemented"}'
+        mock_request.side_effect = [
+            ServiceException(http_resp=mock_response(error_body, 501))
+        ]
+
+        configuration = Configuration()
+        configuration.retry_params.max_retry = 5
+        configuration.retry_params.min_wait_in_ms = 1
+
+        rest_client = rest.RESTClientObject(configuration)
+        client = OAuth2Client(self._client_credentials(), configuration)
+
+        with self.assertRaises(ServiceException):
+            await client.get_authentication_header(rest_client)
+
+        self.assertEqual(mock_request.call_count, 1)
+        await rest_client.close()
+
+    @patch("asyncio.sleep")
+    @patch.object(rest.RESTClientObject, "request")
+    async def test_get_authentication_retries_network_errors(
+        self, mock_request, mock_sleep
+    ):
+        """
+        Token requests that fail with a network error are retried
+        """
+        response_body = '{"expires_in": 120, "access_token": "AABBCCDD"}'
+        mock_request.side_effect = [
+            aiohttp.ServerDisconnectedError(),
+            asyncio.TimeoutError(),
+            mock_response(response_body, 200),
+        ]
+
+        configuration = Configuration()
+        rest_client = rest.RESTClientObject(configuration)
+        client = OAuth2Client(self._client_credentials(), configuration)
+
+        auth_header = await client.get_authentication_header(rest_client)
+
+        self.assertEqual(mock_request.call_count, 3)
+        self.assertEqual(mock_sleep.call_count, 2)
+        self.assertEqual(auth_header, {"Authorization": "Bearer AABBCCDD"})
+        await rest_client.close()
+
+    @patch("asyncio.sleep")
+    @patch.object(rest.RESTClientObject, "request")
+    async def test_get_authentication_raises_network_error_when_retries_exhausted(
+        self, mock_request, mock_sleep
+    ):
+        """
+        After max_retry retries, the last network error is raised
+        """
+        mock_request.side_effect = aiohttp.ServerDisconnectedError()
+
+        configuration = Configuration()
+        configuration.retry_params.max_retry = 2
+        rest_client = rest.RESTClientObject(configuration)
+        client = OAuth2Client(self._client_credentials(), configuration)
+
+        with self.assertRaises(aiohttp.ServerDisconnectedError):
+            await client.get_authentication_header(rest_client)
+
+        self.assertEqual(mock_request.call_count, 3)
+        self.assertEqual(mock_sleep.call_count, 2)
+        await rest_client.close()
+
+    @patch.object(rest.RESTClientObject, "request")
+    async def test_get_authentication_does_not_retry_tls_errors(self, mock_request):
+        """
+        Certificate and other TLS errors are raised without retrying
+        """
+        errors = [
+            aiohttp.ClientConnectorCertificateError(
+                MagicMock(), ssl.SSLCertVerificationError("certificate verify failed")
+            ),
+            aiohttp.ClientConnectorSSLError(MagicMock(), ssl.SSLError("wrong version")),
+        ]
+        for error in errors:
+            with self.subTest(error=type(error).__name__):
+                mock_request.reset_mock()
+                mock_request.side_effect = error
+
+                configuration = Configuration()
+                rest_client = rest.RESTClientObject(configuration)
+                client = OAuth2Client(self._client_credentials(), configuration)
+
+                with self.assertRaises(type(error)):
+                    await client.get_authentication_header(rest_client)
+
+                self.assertEqual(mock_request.call_count, 1)
+                await rest_client.close()
+
+    @patch.object(rest.RESTClientObject, "request")
+    @patch("openfga_sdk.oauth2.jitter", return_value=10_000)
+    @patch("asyncio.sleep")
+    async def test_get_authentication_caps_retry_wait(
+        self, mock_sleep, mock_jitter, mock_request
+    ):
+        """
+        The wait between token requests is capped by max_wait_in_sec
+        """
+        response_body = '{"expires_in": 120, "access_token": "AABBCCDD"}'
+        mock_request.side_effect = [
+            aiohttp.ServerDisconnectedError(),
+            mock_response(response_body, 200),
+        ]
+
+        configuration = Configuration()
+        configuration.retry_params.max_wait_in_sec = 7
+        rest_client = rest.RESTClientObject(configuration)
+        client = OAuth2Client(self._client_credentials(), configuration)
+
+        await client.get_authentication_header(rest_client)
+
+        mock_sleep.assert_awaited_once_with(7)
+        await rest_client.close()
+
+    @patch("asyncio.sleep")
+    @patch.object(rest.RESTClientObject, "request")
+    async def test_get_authentication_retries_5xx_responses(
+        self, mock_request, mock_sleep
+    ):
         """
         Receiving a 5xx response from the server should be retried
         """
@@ -270,6 +476,7 @@ This is not a JSON response
 
         mock_request.assert_called()
         self.assertEqual(mock_request.call_count, 4)  # 3 retries, 1 success
+        self.assertEqual(mock_sleep.call_count, 3)
         self.assertEqual(auth_header, {"Authorization": "Bearer AABBCCDD"})
 
         await rest_client.close()
