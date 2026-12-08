@@ -182,10 +182,10 @@ class OAuth2Client:
             )
             self._retire()
         except BaseException as err:
-            previous = self._token_state
+            previous_state = self._token_state
             self._retire()
             now = self._clock()
-            state = backed_off(previous, now, self._refresh_config)
+            state = backed_off(previous_state, now, self._refresh_config)
             if state is not None:
                 self._token_state = state
             if isinstance(err, Exception):
@@ -197,8 +197,8 @@ class OAuth2Client:
                 )
                 if background:
                     remaining = (
-                        max(0.0, (previous.expires_at - now).total_seconds())
-                        if previous is not None
+                        max(0.0, (previous_state.expires_at - now).total_seconds())
+                        if previous_state is not None
                         else 0.0
                     )
                     logger.warning(
