@@ -10,6 +10,11 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
+
+# parse_http_list is not part of urllib.request's documented API: it isn't in the
+# docs or in __all__ (see https://github.com/python/cpython/issues/77184). It has
+# been in the standard library for over two decades and widely used projects such
+# as requests and httpx depend on it, so we rely on it rather than write our own logic.
 from urllib.request import parse_http_list
 
 import urllib3

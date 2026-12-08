@@ -340,3 +340,21 @@ def test_parse_token_response_invalid(payload):
 def test_parse_token_response_bad_json():
     with pytest.raises(AuthenticationError):
         parse_token_response(response(b"nope", raw=True))
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("a, b ,c", ["a", "b", "c"]),
+        ('Bearer realm="a,b", error="x"', ['Bearer realm="a,b"', 'error="x"']),
+        ('x="a\\"b", y=1', ['x="a"b"', "y=1"]),
+        ('Bearer error="invalid\\_token"', ['Bearer error="invalid_token"']),
+        (', ,Bearer  error="x"', ["", "", 'Bearer  error="x"']),
+        ("", []),
+    ],
+)
+def test_parse_http_list_contract(value, expected):
+    """Pin the stdlib behaviour _bearer_invalid_token relies on, so a change in a future Python version fails here first."""
+    from urllib.request import parse_http_list
+
+    assert parse_http_list(value) == expected
