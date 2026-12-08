@@ -188,6 +188,13 @@ def is_token_rejected(
         except Exception:
             pass
 
+    # Edge case: `headers` is ApiException.header, built from a plain dict. With the
+    # async client (aiohttp) only the first value of a repeated header survives that,
+    # so if WWW-Authenticate comes on several lines and the Bearer challenge isn't
+    # first, it never reaches this check and error="invalid_token" is missed. The
+    # body check above still works, and OpenFGA itself doesn't send this header; only
+    # a proxy or gateway in front of it would. The sync client (urllib3) joins
+    # repeated values and isn't affected.
     return any(_bearer_invalid_token(v) for v in _www_authenticate_values(headers))
 
 
