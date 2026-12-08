@@ -9,7 +9,7 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 # parse_http_list is not part of urllib.request's documented API: it isn't in the
 # docs or in __all__ (see https://github.com/python/cpython/issues/77184). It has
@@ -149,23 +149,18 @@ def _bearer_invalid_token(header_value: str) -> bool:
     return False
 
 
-def _www_authenticate_values(headers: Mapping[str, Any] | None) -> list[str]:
-    if not headers:
-        return []
-    values: list[str] = []
-    for key, value in headers.items():
-        if isinstance(key, str) and key.lower() == "www-authenticate":
-            if isinstance(value, str):
-                values.append(value)
-            elif isinstance(value, (list, tuple)):
-                values.extend(v for v in value if isinstance(v, str))
-    return values
+def _www_authenticate_values(headers: Mapping[str, str | None] | None) -> list[str]:
+    return [
+        value
+        for key, value in (headers or {}).items()
+        if key.lower() == "www-authenticate" and value
+    ]
 
 
 def is_token_rejected(
     status: int | None,
     body: bytes | bytearray | str | None,
-    headers: Mapping[str, Any] | None,
+    headers: Mapping[str, str | None] | None,
 ) -> bool:
     """
     Whether a response is a 401 saying the access token itself was rejected

@@ -255,14 +255,9 @@ def test_www_authenticate_unterminated_quote_does_not_raise():
     assert isinstance(result, bool)
 
 
-def test_www_authenticate_key_case_and_list_values():
+def test_www_authenticate_key_case():
     value = 'Bearer error="invalid_token"'
     assert is_token_rejected(401, None, {"WWW-Authenticate": value}) is True
-    assert is_token_rejected(401, None, {"www-authenticate": [value]}) is True
-    assert (
-        is_token_rejected(401, None, {"Www-Authenticate": ['Basic realm="x"', value]})
-        is True
-    )
     assert is_token_rejected(401, None, {"other": value}) is False
 
 
