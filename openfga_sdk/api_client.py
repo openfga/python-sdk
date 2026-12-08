@@ -1,6 +1,7 @@
 import asyncio
 import atexit
 import datetime
+import itertools
 import json
 import math
 import random
@@ -8,6 +9,7 @@ import re
 import time
 import urllib
 
+from collections.abc import Iterator
 from email.utils import parsedate_to_datetime
 from multiprocessing.pool import ThreadPool
 
@@ -287,6 +289,7 @@ class ApiClient:
         )
 
         state = {"attributes": _telemetry_attributes}
+        attempts = itertools.count()
         try:
             return await self._send_with_retries(
                 method,
@@ -306,6 +309,7 @@ class ApiClient:
                 min_wait_in_ms,
                 max_wait_in_sec,
                 state,
+                attempts,
             )
         except UnauthorizedException as first:
             if (
@@ -320,7 +324,6 @@ class ApiClient:
             used = await oauth2_client.get_access_token(self.rest_client)
             header_params["Authorization"] = f"Bearer {used}"
             attributes = state["attributes"]
-            offset = attributes[TelemetryAttributes.http_request_resend_count] + 1
             try:
                 return await self._send_with_retries(
                     method,
@@ -340,7 +343,7 @@ class ApiClient:
                     min_wait_in_ms,
                     max_wait_in_sec,
                     state,
-                    resend_offset=offset,
+                    attempts,
                 )
             except UnauthorizedException as second:
                 if second._token_rejected:
@@ -365,14 +368,17 @@ class ApiClient:
         max_retry,
         min_wait_in_ms,
         max_wait_in_sec,
-        state,
-        resend_offset=0,
+        state: dict[str, dict[TelemetryAttribute, str | bool | int | float]],
+        attempts: Iterator[int],
     ):
-        # state["attributes"] tracks the attributes dict last used, because the
-        # loop rebinds it, and a resend continues the resend count from it.
+        # The resend count comes from attempts, a counter shared across the
+        # first send and the resend, so it keeps counting. state["attributes"]
+        # records the attributes dict of the last attempt, because the loop
+        # rebinds it.
         for retry in range(max_retry + 1):
+            resend_count = next(attempts)
             _telemetry_attributes[TelemetryAttributes.http_request_resend_count] = (
-                resend_offset + retry
+                resend_count
             )
             state["attributes"] = _telemetry_attributes
 
