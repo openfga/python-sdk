@@ -144,9 +144,13 @@ class OAuth2Client:
             if 200 <= raw_response.status <= 299:
                 return parse_token_response(raw_response)
 
+            # Any other status that isn't retried (e.g. 400, 401, 403)
             raise AuthenticationError(http_resp=raw_response)
 
-        raise AssertionError("unreachable: the last attempt returns or raises")
+        # Only for mypy: the loop always returns or raises on the last attempt
+        raise AssertionError(
+            "unreachable: the last attempt returns or raises"
+        )  # pragma: no cover
 
     def get_access_token(self, client) -> str:
         """

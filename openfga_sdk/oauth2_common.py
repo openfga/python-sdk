@@ -245,11 +245,13 @@ def parse_token_response(raw_response) -> tuple[str, int]:
     try:
         api_response = json.loads(raw_response.data)
     except Exception:
+        # 2xx body isn't JSON
         raise AuthenticationError(http_resp=raw_response)
 
     if api_response.get("expires_in") and api_response.get("access_token"):
         return api_response.get("access_token"), int(api_response.get("expires_in"))
 
+    # 2xx without a usable access_token or expires_in
     raise AuthenticationError(http_resp=raw_response)
 
 
