@@ -148,12 +148,15 @@ class OAuth2Client:
         """
         Return a usable access token, starting a refresh or an exchange when due
         """
+        # No lock needed because _token_state is only ever replaced whole
         t = self._token_state
         if t is not None and self._clock() < t.refresh_at:
             return t.access_token
 
+        # Set under the lock so only one thread runs the exchange, outside the lock
         owner = False
         with self._lock:
+            # Read again since another thread may have changed it after the check above
             t = self._token_state
             now = self._clock()
             if t is not None and now < t.refresh_at:
@@ -164,6 +167,7 @@ class OAuth2Client:
                 else:
                     self._start_background_locked(client)
                 return t.access_token
+            # Kept locally because _exchange is cleared when the exchange ends
             future = self._exchange
             if future is None:
                 future = Future()
@@ -207,6 +211,7 @@ class OAuth2Client:
         threading.Thread(
             target=self._run_exchange_in_background,
             args=(future, client),
+            # Never delays exit and can't be cancelled, so there is no close()
             daemon=True,
             name="openfga-token-exchange",
         ).start()
@@ -248,6 +253,7 @@ class OAuth2Client:
                 state = backed_off(previous_state, now, self._refresh_config)
                 if state is not None:
                     self._token_state = state
+            # Report real errors only, not cancellation, Ctrl-C or exit
             if isinstance(err, Exception):
                 self._count(self._telemetry.metrics.credentialsRequestFailed, client_id)
                 if background:

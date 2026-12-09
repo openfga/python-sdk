@@ -196,6 +196,7 @@ class OAuth2Client:
             state = backed_off(previous_state, now, self._refresh_config)
             if state is not None:
                 self._token_state = state
+            # Report real errors only, not cancellation, Ctrl-C or exit
             if isinstance(err, Exception):
                 self._count(self._telemetry.metrics.credentialsRequestFailed, client_id)
                 if background:
