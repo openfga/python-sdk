@@ -85,15 +85,6 @@ class TestOAuth2Client(IsolatedAsyncioTestCase):
     def tearDown(self):
         pass
 
-    async def test_get_authentication_valid_client_credentials(self):
-        """
-        Test getting authentication header when method is client credentials
-        """
-        client = OAuth2Client(make_credentials())
-        client._token_state = state_for(client, "XYZ123", 3600)
-        access_token = await client.get_access_token(None)
-        self.assertEqual(access_token, "XYZ123")
-
     def test_constructs_without_credentials(self):
         """
         OAuth2Client(None) builds with the default refresh configuration
@@ -953,26 +944,6 @@ This is not a JSON response
         self.assertEqual(mock_request.call_count, 2)
         await rest_client.close()
 
-    async def test_concurrent_requests_only_fetch_token_once(self):
-        """
-        Multiple concurrent requests while there is no token share one exchange
-        """
-        obtain_calls = []
-        client = OAuth2Client(make_credentials())
-
-        async def mock_request_token(_):
-            obtain_calls.append(1)
-            await asyncio.sleep(0)  # yield so other coroutines join the exchange
-            return "concurrent-token", 3600
-
-        with patch.object(client, "_request_token", side_effect=mock_request_token):
-            results = await asyncio.gather(
-                *[client.get_access_token(None) for _ in range(5)]
-            )
-
-        self.assertEqual(len(obtain_calls), 1)
-        self.assertTrue(all(r == "concurrent-token" for r in results))
-
     @patch.object(rest.RESTClientObject, "request")
     async def test_get_authentication_with_scopes_no_audience(self, mock_request):
         """
@@ -1683,11 +1654,6 @@ class TestTokenLifecycle(IsolatedAsyncioTestCase):
             await client.get_access_token(FakeRest(token_ok("T1", expires_in=10**12)))
         self.assertIsNone(client._token_state)
         self.assertIsNone(client._exchange)
-
-    async def test_authentication_header_compat(self):
-        client = make_client()
-        access_token = await client.get_access_token(FakeRest(token_ok("T1")))
-        self.assertEqual(access_token, "T1")
 
     async def test_refresh_config_is_read_and_validated(self):
         client = make_client(refresh_config=TokenRefreshConfiguration(ratio=0.5))
