@@ -114,12 +114,6 @@ class _TokenRequests:
     def __init__(self, oauth2_client) -> None:
         self._oauth2_client = oauth2_client
 
-    async def get_authentication_header(self, client):
-        try:
-            return await self._oauth2_client.get_authentication_header(client)
-        except Exception as error:
-            raise TokenRequestError(error) from error
-
     async def get_access_token(self, client):
         try:
             return await self._oauth2_client.get_access_token(client)
