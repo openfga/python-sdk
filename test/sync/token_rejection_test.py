@@ -55,6 +55,14 @@ def unauthorized(body=INVALID_CLAIMS, www_authenticate=None):
     return UnauthorizedException(http_resp=response(body, 401, headers))
 
 
+def rejected_by_code():
+    return unauthorized(INVALID_CLAIMS)
+
+
+def rejected_by_challenge():
+    return unauthorized("", www_authenticate=BEARER_INVALID_TOKEN)
+
+
 def forbidden():
     return ForbiddenException(http_resp=response('{"code": "forbidden"}', 403))
 
@@ -187,10 +195,8 @@ def rejecting(token_name, error, from_number=1):
 class TestRejectedToken(TokenRejectionTestCase):
     def test_16_each_signal_discards_the_token_and_resends_once(self):
         signals = {
-            "error code": lambda: unauthorized(INVALID_CLAIMS),
-            "invalid_token challenge": lambda: unauthorized(
-                "{}", www_authenticate=BEARER_INVALID_TOKEN
-            ),
+            "error code": rejected_by_code,
+            "invalid_token challenge": rejected_by_challenge,
         }
         for name, error in signals.items():
             with self.subTest(signal=name):
@@ -207,9 +213,7 @@ class TestRejectedToken(TokenRejectionTestCase):
     def test_16_a_401_with_no_body_and_only_a_challenge_recovers(self):
         server = Server()
         client = self.open(server)
-        server.verdict = rejecting(
-            "T1", lambda: unauthorized("", www_authenticate=BEARER_INVALID_TOKEN)
-        )
+        server.verdict = rejecting("T1", rejected_by_challenge)
 
         self.assertTrue(client.check(check_request()).allowed)
 
@@ -236,7 +240,7 @@ class TestRejectedToken(TokenRejectionTestCase):
     def test_17_a_young_token_is_kept_and_the_401_goes_to_the_caller(self):
         server = Server()
         client = self.open(server, age=10)
-        server.verdict = rejecting("T1", unauthorized)
+        server.verdict = rejecting("T1", rejected_by_code)
 
         with self.assertRaises(UnauthorizedException):
             client.check(check_request())
@@ -246,7 +250,7 @@ class TestRejectedToken(TokenRejectionTestCase):
         self.assertEqual(self.token(), "T1")
 
     def test_17_a_token_a_call_just_fetched_is_kept_too(self):
-        server = Server(rejecting("T1", unauthorized))
+        server = Server(rejecting("T1", rejected_by_code))
         client = self.open(server, age=None)
 
         with self.assertRaises(UnauthorizedException):
@@ -259,9 +263,7 @@ class TestRejectedToken(TokenRejectionTestCase):
     def test_empty_body_challenge_within_the_age_guard_is_kept(self):
         server = Server()
         client = self.open(server, age=10)
-        server.verdict = rejecting(
-            "T1", lambda: unauthorized("", www_authenticate=BEARER_INVALID_TOKEN)
-        )
+        server.verdict = rejecting("T1", rejected_by_challenge)
 
         with self.assertRaises(UnauthorizedException) as raised:
             client.check(check_request())
@@ -276,7 +278,7 @@ class TestRejectedToken(TokenRejectionTestCase):
             with self.subTest(age=age):
                 server = Server()
                 client = self.open(server, age=age)
-                server.verdict = rejecting("T1", unauthorized)
+                server.verdict = rejecting("T1", rejected_by_code)
 
                 if resent:
                     self.assertTrue(client.check(check_request()).allowed)
@@ -289,7 +291,7 @@ class TestRejectedToken(TokenRejectionTestCase):
     def test_20_a_second_401_goes_to_the_caller_and_the_new_token_is_kept(self):
         server = Server()
         client = self.open(server)
-        server.verdict = lambda token, number: unauthorized()
+        server.verdict = lambda token, number: rejected_by_code()
 
         with self.assertRaises(UnauthorizedException):
             client.check(check_request())
@@ -301,9 +303,7 @@ class TestRejectedToken(TokenRejectionTestCase):
     def test_empty_body_challenge_second_rejection_goes_to_the_caller(self):
         server = Server()
         client = self.open(server)
-        server.verdict = lambda token, number: unauthorized(
-            "", www_authenticate=BEARER_INVALID_TOKEN
-        )
+        server.verdict = lambda token, number: rejected_by_challenge()
 
         with self.assertRaises(UnauthorizedException) as raised:
             client.check(check_request())
@@ -321,7 +321,7 @@ class TestRejectedToken(TokenRejectionTestCase):
         def verdict(token, number):
             if token == "T1":
                 barrier.wait(WAIT)
-                return unauthorized()
+                return rejected_by_code()
             return None
 
         server.verdict = verdict
@@ -343,7 +343,7 @@ class TestRejectedToken(TokenRejectionTestCase):
         def slow_rejection(token, number):
             if token == "T1":
                 self.clock.set(100)  # the request took long enough to age the token
-                return unauthorized()
+                return rejected_by_code()
             return None
 
         server.verdict = slow_rejection
@@ -382,7 +382,7 @@ class TestRejectedToken(TokenRejectionTestCase):
     def test_a_failed_exchange_for_the_new_token_raises_the_authentication_error(self):
         server = Server()
         client = self.open(server)
-        server.verdict = rejecting("T1", unauthorized)
+        server.verdict = rejecting("T1", rejected_by_code)
         server.token_endpoint_down = True
 
         with self.assertRaises(AuthenticationError):
@@ -393,8 +393,8 @@ class TestRejectedToken(TokenRejectionTestCase):
 
     def test_33_the_resend_happens_without_retries_and_keeps_both_budgets(self):
         for max_retry, plan, expected in [
-            (0, {1: unauthorized}, [0, 1]),
-            (1, {1: server_error, 2: unauthorized, 3: server_error}, [0, 1, 2, 3]),
+            (0, {1: rejected_by_code}, [0, 1]),
+            (1, {1: server_error, 2: rejected_by_code, 3: server_error}, [0, 1, 2, 3]),
         ]:
             with self.subTest(max_retry=max_retry):
                 server = Server()
@@ -421,7 +421,7 @@ class TestRejectedToken(TokenRejectionTestCase):
         server = Server()
         client = self.open(server, age=0)
         self.clock.set(-500)
-        server.verdict = rejecting("T1", unauthorized)
+        server.verdict = rejecting("T1", rejected_by_code)
 
         self.assertTrue(client.check(check_request()).allowed)
 
@@ -435,7 +435,7 @@ class TestRejectedToken(TokenRejectionTestCase):
         )
 
         with patch.object(
-            rest.RESTClientObject, "stream", side_effect=unauthorized()
+            rest.RESTClientObject, "stream", side_effect=rejected_by_code()
         ) as stream:
             with self.assertRaises(UnauthorizedException):
                 list(client.streamed_list_objects(request))
@@ -460,7 +460,7 @@ class TestRejectedToken(TokenRejectionTestCase):
         self.clock.set(100)
         server.api_tokens.clear()
         # The model read is the next request to reach the server
-        server.verdict = rejecting("T1", unauthorized)
+        server.verdict = rejecting("T1", rejected_by_code)
 
         result = client.batch_check(
             ClientBatchCheckRequest(checks=items),
