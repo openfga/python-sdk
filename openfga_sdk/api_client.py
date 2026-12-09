@@ -210,10 +210,10 @@ class ApiClient:
             post_params = self.parameters_to_tuples(post_params, collection_formats)
 
         # auth setting
-        # Create the OAuth2 client here so the 401 recovery below can reuse it
-        # to discard and refetch the token
         oauth2_client = _oauth2_client
         credentials = self.configuration.credentials
+        # With client credentials, create the OAuth2 client here when none was
+        # passed in, so the 401 recovery below can discard and refetch the token
         if (
             oauth2_client is None
             and credentials is not None
