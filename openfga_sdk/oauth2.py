@@ -66,7 +66,8 @@ class OAuth2Client:
 
     async def _request_token(self, client) -> tuple[str, int]:
         """
-        Perform OAuth2 and obtain a token and its lifetime in seconds
+        Perform OAuth2 and obtain a token and its lifetime in seconds. Nothing is
+        stored here.
         """
         token_url, post_params, headers = build_token_request(self._credentials)
 
@@ -171,11 +172,15 @@ class OAuth2Client:
         return task
 
     async def _run_exchange(self, client, background: bool) -> str:
+        """
+        Run the token exchange in this task and store the outcome
+        """
         client_id = self._credentials.configuration.client_id
         try:
             access_token, expires_in = await self._request_token(client)
             received_at = self._clock()
             # No await from here to the end of the try block
+            # May raise OverflowError: nothing has been stored or retired yet
             self._token_state = new_token_state(
                 access_token,
                 expires_in,
@@ -234,7 +239,8 @@ class OAuth2Client:
     def discard_if_past_age_guard(self, access_token: str) -> bool:
         """
         Drop the stored token if it is the one that was rejected and is old enough.
-        Returns whether the caller may fetch a token and resend.
+        Returns whether the caller may fetch a token and resend. A token that was
+        already replaced counts as dropped.
         """
         t = self._token_state
         if t is None or t.access_token != access_token:

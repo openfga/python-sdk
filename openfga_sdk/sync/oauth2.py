@@ -80,7 +80,8 @@ class OAuth2Client:
 
     def _request_token(self, client) -> tuple[str, int]:
         """
-        Perform OAuth2 and obtain (access_token, expires_in). Nothing is stored here.
+        Perform OAuth2 and obtain a token and its lifetime in seconds. Nothing is
+        stored here.
         """
         token_url, post_params, headers = build_token_request(self._credentials)
 
@@ -154,7 +155,7 @@ class OAuth2Client:
 
     def get_access_token(self, client) -> str:
         """
-        Return the access token, starting a refresh in the background when it is due
+        Return a usable access token, starting a refresh or an exchange when due
         """
         t = self._token_state
         if t is not None and self._clock() < t.refresh_at:
@@ -190,9 +191,9 @@ class OAuth2Client:
 
     def discard_if_past_age_guard(self, access_token: str) -> bool:
         """
-        After a request with `access_token` was rejected: drop the token and return
-        True, unless it was received too recently to be the cause, in which case return
-        False. A token that was already replaced counts as dropped.
+        Drop the stored token if it is the one that was rejected and is old enough.
+        Returns whether the caller may fetch a token and resend. A token that was
+        already replaced counts as dropped.
         """
         with self._lock:
             t = self._token_state
