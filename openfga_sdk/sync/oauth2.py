@@ -190,18 +190,18 @@ class OAuth2Client:
         """
         return {"Authorization": f"Bearer {self.get_access_token(client)}"}
 
-    def discard_if_past_age_guard(self, used: str) -> bool:
+    def discard_if_past_age_guard(self, access_token: str) -> bool:
         """
-        After a request with `used` was rejected: drop the token and return True,
-        unless it was received too recently to be the cause, in which case return False.
-        A token that was already replaced counts as dropped.
+        After a request with `access_token` was rejected: drop the token and return
+        True, unless it was received too recently to be the cause, in which case return
+        False. A token that was already replaced counts as dropped.
         """
         with self._lock:
-            token = self._token_state
-            if token is None or token.access_token != used:
+            t = self._token_state
+            if t is None or t.access_token != access_token:
                 return True
-            age = self._clock() - token.received_at
-            if timedelta(0) <= age < token.age_guard:
+            age = self._clock() - t.received_at
+            if timedelta(0) <= age < t.age_guard:
                 return False
             self._token_state = None
             return True

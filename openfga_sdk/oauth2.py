@@ -225,13 +225,13 @@ class OAuth2Client:
         """
         return {"Authorization": f"Bearer {await self.get_access_token(client)}"}
 
-    def discard_if_past_age_guard(self, used: str) -> bool:
+    def discard_if_past_age_guard(self, access_token: str) -> bool:
         """
         Drop the stored token if it is the one that was rejected and is old enough.
         Returns whether the caller may fetch a token and resend.
         """
         t = self._token_state
-        if t is None or t.access_token != used:
+        if t is None or t.access_token != access_token:
             return True
         age = self._clock() - t.received_at
         if timedelta(0) <= age < t.age_guard:

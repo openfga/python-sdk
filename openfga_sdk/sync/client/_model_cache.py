@@ -119,5 +119,5 @@ class _TokenRequests:
         except Exception as error:
             raise TokenRequestError(error) from error
 
-    def discard_if_past_age_guard(self, used):
-        return self._oauth2_client.discard_if_past_age_guard(used)
+    def discard_if_past_age_guard(self, access_token):
+        return self._oauth2_client.discard_if_past_age_guard(access_token)
