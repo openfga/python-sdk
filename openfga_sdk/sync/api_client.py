@@ -208,6 +208,8 @@ class ApiClient:
             post_params = self.parameters_to_tuples(post_params, collection_formats)
 
         # auth setting
+        # Create the OAuth2 client here so the 401 recovery below can reuse it
+        # to discard and refetch the token
         oauth2_client = _oauth2_client
         credentials = self.configuration.credentials
         if (
@@ -216,7 +218,7 @@ class ApiClient:
             and credentials.method == "client_credentials"
         ):
             oauth2_client = oauth2.OAuth2Client(credentials, self.configuration)
-        used = self.update_params_for_auth(
+        access_token = self.update_params_for_auth(
             header_params,
             query_params,
             auth_settings,
@@ -311,16 +313,16 @@ class ApiClient:
             )
         except UnauthorizedException as first:
             if (
-                used is None
+                access_token is None
                 or _streaming
                 or not first._token_rejected
                 or oauth2_client is None
             ):
                 raise
-            if not oauth2_client.discard_if_past_age_guard(used):
+            if not oauth2_client.discard_if_past_age_guard(access_token):
                 raise
-            used = oauth2_client.get_access_token(self.rest_client)
-            header_params["Authorization"] = f"Bearer {used}"
+            access_token = oauth2_client.get_access_token(self.rest_client)
+            header_params["Authorization"] = f"Bearer {access_token}"
             attributes = state["attributes"]
             try:
                 return self._send_with_retries(
@@ -345,7 +347,7 @@ class ApiClient:
                 )
             except UnauthorizedException as second:
                 if second._token_rejected:
-                    oauth2_client.discard_if_past_age_guard(used)
+                    oauth2_client.discard_if_past_age_guard(access_token)
                 raise
 
     def _send_with_retries(
@@ -917,7 +919,7 @@ class ApiClient:
         :param oauth2_client: if set, will be used for credential exchange.
         :return: the client credentials access token sent with the request, or None.
         """
-        used = None
+        access_token = None
         credentials = self.configuration.credentials
         if credentials is not None:
             if credentials.method == "none":
@@ -927,10 +929,12 @@ class ApiClient:
                     f"Bearer {credentials.configuration.api_token}"
                 )
             if credentials.method == "client_credentials":
+                # Fallback for direct callers of this public method;
+                # __call_api always passes a client
                 if oauth2_client is None:
                     oauth2_client = oauth2.OAuth2Client(credentials, self.configuration)
-                used = oauth2_client.get_access_token(self.rest_client)
-                headers["Authorization"] = f"Bearer {used}"
+                access_token = oauth2_client.get_access_token(self.rest_client)
+                headers["Authorization"] = f"Bearer {access_token}"
 
         if auth_settings:
             if request_auth:
@@ -943,9 +947,12 @@ class ApiClient:
 
         # Only report the access token if it is the one being sent, so a 401
         # for an overridden Authorization header doesn't discard it.
-        if used is not None and headers.get("Authorization") != f"Bearer {used}":
+        if (
+            access_token is not None
+            and headers.get("Authorization") != f"Bearer {access_token}"
+        ):
             return None
-        return used
+        return access_token
 
     def _apply_auth_params(self, headers, queries, auth_setting):
         """Updates the request parameters based on a single auth_setting
