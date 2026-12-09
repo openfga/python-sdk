@@ -416,7 +416,10 @@ class ApiClient:
                 if isinstance(e.body, (bytes, bytearray)):
                     e.body = bytes(e.body).decode("utf-8", errors="replace")
                 response_type = response_types_map.get(e.status, None)
-                if response_type is not None:
+                # Error responses can have no body, e.g. a 500 from a proxy in front of
+                # OpenFGA. Parsing "" would raise JSONDecodeError and
+                # hide the API error.
+                if response_type is not None and e.body:
                     e.parsed_exception = self.__deserialize(
                         json.loads(e.body), response_type
                     )
@@ -460,7 +463,9 @@ class ApiClient:
                 if isinstance(e.body, (bytes, bytearray)):
                     e.body = bytes(e.body).decode("utf-8", errors="replace")
                 response_type = response_types_map.get(e.status, None)
-                # A 401 can come with no body, only a WWW-Authenticate header
+                # Error responses can have no body, e.g. a 401 from a gateway with only
+                # a WWW-Authenticate header. Parsing "" would raise JSONDecodeError and
+                # hide the API error.
                 if response_type is not None and e.body:
                     e.parsed_exception = self.__deserialize(
                         json.loads(e.body), response_type

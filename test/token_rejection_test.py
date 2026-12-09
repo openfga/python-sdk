@@ -230,6 +230,16 @@ class TestTokenRejection(IsolatedAsyncioTestCase):
         self.assertEqual(server.tokens, ["T1"])
         self.assertEqual(self.oauth2._token_state.access_token, "T1")
 
+    async def test_empty_body_challenge_within_the_age_guard_is_kept(self):
+        server = Server(accepts=(), reject=rejected_by_challenge)
+        client = await self.open(server)
+        with self.assertRaises(UnauthorizedException) as raised:
+            await client.check(check_request())
+        self.assertIsNone(raised.exception.parsed_exception)
+        self.assertEqual(server.token_requests, 1)
+        self.assertEqual(server.tokens, ["T1"])
+        self.assertEqual(self.oauth2._token_state.access_token, "T1")
+
     async def test_18_age_guard_boundary(self):
         for age, resent in ((AGE_GUARD - 0.1, False), (AGE_GUARD, True)):
             with self.subTest(age=age):
@@ -260,6 +270,20 @@ class TestTokenRejection(IsolatedAsyncioTestCase):
         self.assertEqual(server.token_requests, 2)
         # The new token is within its age guard, so it is kept
         self.assertEqual(self.oauth2._token_state.access_token, "T2")
+
+    async def test_empty_body_challenge_second_rejection_goes_to_the_caller(self):
+        server = Server(accepts=(), reject=rejected_by_challenge)
+        client = await self.open(server)
+        server.steps = [lambda token: response('{"allowed": true}')]
+        await self.prime(client)
+
+        with self.assertRaises(UnauthorizedException) as raised:
+            await client.check(check_request())
+
+        self.assertTrue(raised.exception._token_rejected)
+        self.assertIsNone(raised.exception.parsed_exception)
+        self.assertEqual(server.tokens, ["T1", "T1", "T2"])
+        self.assertEqual(server.token_requests, 2)
 
     async def test_21_parallel_rejections_make_one_exchange(self):
         server = Server(accepts=("T1", "T2"))

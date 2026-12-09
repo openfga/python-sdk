@@ -256,6 +256,21 @@ class TestRejectedToken(TokenRejectionTestCase):
         self.assertEqual(server.token_requests, 1)
         self.assertEqual(self.token(), "T1")
 
+    def test_empty_body_challenge_within_the_age_guard_is_kept(self):
+        server = Server()
+        client = self.open(server, age=10)
+        server.verdict = rejecting(
+            "T1", lambda: unauthorized("", www_authenticate=BEARER_INVALID_TOKEN)
+        )
+
+        with self.assertRaises(UnauthorizedException) as raised:
+            client.check(check_request())
+
+        self.assertIsNone(raised.exception.parsed_exception)
+        self.assertEqual(server.api_tokens, ["T1"])
+        self.assertEqual(server.token_requests, 0)
+        self.assertEqual(self.token(), "T1")
+
     def test_18_the_age_guard_boundary(self):
         for age, resent in [(29.999, False), (30, True)]:
             with self.subTest(age=age):
@@ -280,6 +295,21 @@ class TestRejectedToken(TokenRejectionTestCase):
             client.check(check_request())
 
         self.assertEqual(server.api_tokens, ["T1", "T2"])  # nothing sent a third time
+        self.assertEqual(server.token_requests, 1)
+        self.assertEqual(self.token(), "T2")
+
+    def test_empty_body_challenge_second_rejection_goes_to_the_caller(self):
+        server = Server()
+        client = self.open(server)
+        server.verdict = lambda token, number: unauthorized(
+            "", www_authenticate=BEARER_INVALID_TOKEN
+        )
+
+        with self.assertRaises(UnauthorizedException) as raised:
+            client.check(check_request())
+
+        self.assertIsNone(raised.exception.parsed_exception)
+        self.assertEqual(server.api_tokens, ["T1", "T2"])
         self.assertEqual(server.token_requests, 1)
         self.assertEqual(self.token(), "T2")
 
