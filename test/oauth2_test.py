@@ -1113,6 +1113,26 @@ class TestTokenLifecycle(IsolatedAsyncioTestCase):
         self.assertEqual(await client.get_access_token(rest_client), "T2")
         self.assertEqual(rest_client.calls, 2)
 
+    async def test_5_expiry_counts_from_when_the_response_arrived(self):
+        client = make_client()
+        requested_at = client._clock.now
+
+        class SlowRest:
+            async def request(self, **_kwargs):
+                # The token request takes 5 seconds
+                client._clock.advance(5)
+                return token_ok("T1", expires_in=3600)
+
+        self.assertEqual(await client.get_access_token(SlowRest()), "T1")
+
+        state = client._token_state
+        self.assertEqual(client._clock.now, requested_at + timedelta(seconds=5))
+        self.assertEqual(state.received_at, client._clock.now)
+        self.assertEqual(
+            state.expires_at, state.received_at + timedelta(seconds=EXPIRY)
+        )
+        self.assertNotEqual(state.expires_at, requested_at + timedelta(seconds=EXPIRY))
+
     async def test_6_failed_background_refresh_backs_off_to_half_the_remaining_time(
         self,
     ):

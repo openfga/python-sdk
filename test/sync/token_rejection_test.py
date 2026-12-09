@@ -249,6 +249,23 @@ class TestRejectedToken(TokenRejectionTestCase):
         self.assertEqual(server.token_requests, 0)
         self.assertEqual(self.token(), "T1")
 
+    def test_19_a_kept_token_is_reused_once_the_server_accepts_it(self):
+        server = Server()
+        client = self.open(server, age=10)
+        server.verdict = rejecting("T1", rejected_by_code)
+        with self.assertRaises(UnauthorizedException):
+            client.check(check_request())
+        self.assertEqual(self.token(), "T1")
+
+        # OpenFGA's clock has now passed the iat of the token it still holds
+        server.verdict = lambda token, number: None
+        result = client.check(check_request())
+
+        self.assertTrue(result.allowed)
+        self.assertEqual(server.token_requests, 0)
+        self.assertEqual(server.api_tokens, ["T1", "T1"])
+        self.assertEqual(self.token(), "T1")
+
     def test_17_a_token_a_call_just_fetched_is_kept_too(self):
         server = Server(rejecting("T1", rejected_by_code))
         client = self.open(server, age=None)

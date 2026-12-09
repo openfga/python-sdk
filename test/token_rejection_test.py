@@ -230,6 +230,22 @@ class TestTokenRejection(IsolatedAsyncioTestCase):
         self.assertEqual(server.tokens, ["T1"])
         self.assertEqual(self.oauth2._token_state.access_token, "T1")
 
+    async def test_19_a_kept_token_is_reused_once_the_server_accepts_it(self):
+        server = Server(accepts=())
+        client = await self.open(server)
+        with self.assertRaises(UnauthorizedException):
+            await client.check(check_request())
+        self.assertEqual(self.oauth2._token_state.access_token, "T1")
+
+        # OpenFGA's clock has now passed the iat of the token it still holds
+        server.accepts = {"T1"}
+        result = await client.check(check_request())
+
+        self.assertTrue(result.allowed)
+        self.assertEqual(server.token_requests, 1)
+        self.assertEqual(server.tokens, ["T1", "T1"])
+        self.assertEqual(self.oauth2._token_state.access_token, "T1")
+
     async def test_empty_body_challenge_within_the_age_guard_is_kept(self):
         server = Server(accepts=(), reject=rejected_by_challenge)
         client = await self.open(server)

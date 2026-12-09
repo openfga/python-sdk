@@ -888,6 +888,22 @@ class TestTokenState(TokenLifecycleTestCase):
         self.assertEqual(state.age_guard, timedelta(seconds=30))
         self.assertFalse(state.is_retry)
 
+    def test_5_expiry_counts_from_when_the_response_arrived(self):
+        client = make_client()
+
+        def slow_token():
+            # The token request takes 5 seconds
+            client._clock.set(5)
+            return ok("T1", expires_in=3600)()
+
+        client.get_access_token(rest_client_for(TokenServer(slow_token)))
+        state = client._token_state
+
+        self.assertEqual(client._clock(), at(5))
+        self.assertEqual(state.received_at, at(5))
+        self.assertEqual(state.expires_at, state.received_at + timedelta(seconds=3570))
+        self.assertNotEqual(state.expires_at, at(0 + 3570))
+
     def test_39_short_tokens_keep_fractional_durations(self):
         client = make_client(seconds=10.4, jitter_ratio=0)
         server = TokenServer(ok("T1", expires_in=5))
