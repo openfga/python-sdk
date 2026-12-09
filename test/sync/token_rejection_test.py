@@ -378,6 +378,7 @@ class TestRejectedToken(TokenRejectionTestCase):
                 '{"code": "bearer_token_missing"}'
             ),
             "401 unauthenticated": lambda: unauthorized('{"code": "unauthenticated"}'),
+            "401 with an empty body": lambda: unauthorized(""),
             "401 without a code": lambda: unauthorized("{}"),
             "401 with other challenge": lambda: unauthorized(
                 "{}", www_authenticate='Basic error="invalid_token"'

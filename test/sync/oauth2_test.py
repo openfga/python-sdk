@@ -18,6 +18,7 @@ from openfga_sdk.credentials import (
 )
 from openfga_sdk.exceptions import (
     AuthenticationError,
+    FgaValidationException,
     RateLimitExceededError,
     ServiceException,
 )
@@ -1122,6 +1123,20 @@ class TestBackgroundRefresh(TokenLifecycleTestCase):
         self.assertEqual(client._token_state.refresh_at, at(885))
         self.assertEqual(client.get_access_token(rest_client), "T1")
 
+    def test_15_an_exchange_failing_before_the_request_returns_in_the_foreground(self):
+        client = make_client()
+        server = TokenServer(ok("T1"))
+        rest_client = rest_client_for(server)
+
+        with patch.object(client, "_request_token", side_effect=ValueError("bad")):
+            with self.assertRaises(ValueError):
+                client.get_access_token(rest_client)
+
+        self.assertIsNone(client._exchange)
+        self.assertEqual(server.calls, 0)
+        self.assertEqual(client.get_access_token(rest_client), "T1")
+        self.assertEqual(server.calls, 1)
+
     def test_40_a_response_that_cannot_be_stored_fails_like_any_other(self):
         client, rest_client, server = self.primed(
             TokenServer(ok("T1"), ok("HUGE", expires_in=10**15))
@@ -1405,9 +1420,22 @@ class TestTelemetryAndLogging(TokenLifecycleTestCase):
 
         self.assertEqual(len(logs.records), 1)
         self.assertIn("ServiceException", logs.output[0])
+        # T1 was received at t=0 and lives 970 s, so 170 s are left at t=800
+        self.assertIn("expires in 170.0 seconds", logs.output[0])
         self.assertNotIn("mysecret", logs.output[0])
         self.counter_failed.assert_called_once()
         self.counter_ok.assert_not_called()
+
+    def test_refresh_config_is_read_and_validated(self):
+        client = make_client(ratio=0.5)
+        self.assertEqual(client._refresh_config.ratio, 0.5)
+
+        invalid = TokenRefreshConfiguration()
+        invalid._ratio = 5  # bypass the setter, as a later mutation would
+        creds = credentials()
+        creds.configuration.token_refresh_config = invalid
+        with self.assertRaises(FgaValidationException):
+            OAuth2Client(creds)
 
     def test_metric_error_does_not_fail_a_successful_token_request(self):
         client = make_client()
