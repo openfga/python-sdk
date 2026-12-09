@@ -1359,6 +1359,36 @@ class TestConcurrency(TokenLifecycleTestCase):
         join_background()
         self.assertEqual(server.calls, 1)
 
+    def test_a_token_stored_while_waiting_for_the_lock_is_used(self):
+        client = make_client()
+        server = TokenServer(ok("T1"))
+
+        class LockThatLetsAnotherThreadStoreFirst:
+            """Another thread stores a token just before this one gets the lock"""
+
+            def __init__(self):
+                self._lock = threading.Lock()
+
+            def __enter__(self):
+                client._token_state = new_token_state(
+                    "T2",
+                    1000,
+                    client._clock(),
+                    client._refresh_config,
+                    client._random,
+                )
+                self._lock.acquire()
+
+            def __exit__(self, *exc_info):
+                self._lock.release()
+
+        client._lock = LockThatLetsAnotherThreadStoreFirst()
+        self.assertIsNone(client._token_state)
+
+        self.assertEqual(client.get_access_token(rest_client_for(server)), "T2")
+        self.assertEqual(server.calls, 0)
+        self.assertIsNone(client._exchange)
+
     def test_11_many_calls_with_no_token_share_one_request_and_its_result(self):
         client = make_client()
         server = TokenServer(ok("T1"))
