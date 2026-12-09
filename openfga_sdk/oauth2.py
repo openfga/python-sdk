@@ -47,7 +47,10 @@ class OAuth2Client:
         self._credentials = credentials
         self._refresh_config: TokenRefreshConfiguration = (
             credentials.configuration.token_refresh_config
-            or TokenRefreshConfiguration()
+            if credentials is not None
+            and credentials.configuration is not None
+            and credentials.configuration.token_refresh_config is not None
+            else TokenRefreshConfiguration()
         )
         self._refresh_config.validate()
         self._token_state: _TokenState | None = None

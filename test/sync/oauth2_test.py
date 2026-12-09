@@ -54,6 +54,17 @@ class TestOAuth2Client(IsolatedAsyncioTestCase):
         auth_header = client.get_authentication_header(None)
         self.assertEqual(auth_header, {"Authorization": "Bearer XYZ123"})
 
+    def test_constructs_without_credentials(self):
+        """
+        OAuth2Client(None) builds with the default refresh configuration
+        """
+        client = OAuth2Client(None)
+        self.assertIsInstance(client._refresh_config, TokenRefreshConfiguration)
+        default = TokenRefreshConfiguration()
+        self.assertEqual(client._refresh_config.ratio, default.ratio)
+        self.assertEqual(client._refresh_config.jitter_ratio, default.jitter_ratio)
+        self.assertEqual(client._refresh_config.cutoff_in_sec, default.cutoff_in_sec)
+
     @patch.object(rest.RESTClientObject, "request")
     def test_get_authentication_obtain_client_credentials(self, mock_request):
         """
