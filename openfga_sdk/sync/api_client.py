@@ -288,7 +288,6 @@ class ApiClient:
             attributes=_telemetry_attributes,
         )
 
-        state = {"attributes": _telemetry_attributes}
         attempts = itertools.count()
         try:
             return self._send_with_retries(
@@ -308,22 +307,19 @@ class ApiClient:
                 max_retry,
                 min_wait_in_ms,
                 max_wait_in_sec,
-                state,
                 attempts,
             )
-        except UnauthorizedException as first:
-            if (
-                access_token is None
-                or _streaming
-                or not first._token_rejected
-                or oauth2_client is None
-            ):
+        # Raised only for a 401 from the OpenFGA API; a 401 from the token
+        # endpoint raises AuthenticationError instead
+        except UnauthorizedException as first_attempt:
+            # Resend only when the SDK's own OAuth token was rejected on a
+            # non-streamed call
+            if access_token is None or _streaming or not first_attempt._token_rejected:
                 raise
             if not oauth2_client.discard_if_past_age_guard(access_token):
                 raise
             access_token = oauth2_client.get_access_token(self.rest_client)
             header_params["Authorization"] = f"Bearer {access_token}"
-            attributes = state["attributes"]
             try:
                 return self._send_with_retries(
                     method,
@@ -337,16 +333,15 @@ class ApiClient:
                     _preload_content,
                     _request_timeout,
                     _streaming,
-                    attributes,
+                    _telemetry_attributes,
                     start,
                     max_retry,
                     min_wait_in_ms,
                     max_wait_in_sec,
-                    state,
                     attempts,
                 )
-            except UnauthorizedException as second:
-                if second._token_rejected:
+            except UnauthorizedException as second_attempt:
+                if second_attempt._token_rejected:
                     oauth2_client.discard_if_past_age_guard(access_token)
                 raise
 
@@ -368,19 +363,15 @@ class ApiClient:
         max_retry,
         min_wait_in_ms,
         max_wait_in_sec,
-        state: dict[str, dict[TelemetryAttribute, str | bool | int | float]],
         attempts: Iterator[int],
     ):
         # The resend count comes from attempts, a counter shared across the
-        # first send and the resend, so it keeps counting. state["attributes"]
-        # records the attributes dict of the last attempt, because the loop
-        # rebinds it.
+        # first send and the resend, so it keeps counting.
         for retry in range(max_retry + 1):
             resend_count = next(attempts)
             _telemetry_attributes[TelemetryAttributes.http_request_resend_count] = (
                 resend_count
             )
-            state["attributes"] = _telemetry_attributes
 
             try:
                 # perform request and return response
@@ -402,7 +393,6 @@ class ApiClient:
                     attributes=_telemetry_attributes,
                     start=start,
                 )
-                state["attributes"] = _telemetry_attributes
 
                 self._telemetry.metrics.request(
                     attributes=_telemetry_attributes,
@@ -446,7 +436,6 @@ class ApiClient:
                     attributes=_telemetry_attributes,
                     start=start,
                 )
-                state["attributes"] = _telemetry_attributes
 
                 self._telemetry.metrics.request(
                     attributes=_telemetry_attributes,
@@ -476,7 +465,6 @@ class ApiClient:
                     attributes=_telemetry_attributes,
                     start=start,
                 )
-                state["attributes"] = _telemetry_attributes
 
                 self._telemetry.metrics.request(
                     attributes=_telemetry_attributes,
@@ -516,7 +504,6 @@ class ApiClient:
                 attributes=_telemetry_attributes,
                 start=start,
             )
-            state["attributes"] = _telemetry_attributes
 
             self._telemetry.metrics.request(
                 attributes=_telemetry_attributes,
