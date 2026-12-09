@@ -189,12 +189,7 @@ class OAuth2Client:
             if state is not None:
                 self._token_state = state
             if isinstance(err, Exception):
-                self._telemetry.metrics.credentialsRequestFailed(
-                    attributes={
-                        TelemetryAttributes.fga_client_request_client_id: client_id
-                    },
-                    configuration=self.configuration.telemetry,
-                )
+                self._count(self._telemetry.metrics.credentialsRequestFailed, client_id)
                 if background:
                     remaining = (
                         max(0.0, (previous_state.expires_at - now).total_seconds())
@@ -209,15 +204,23 @@ class OAuth2Client:
                     )
             raise
 
-        self._telemetry.metrics.credentialsRequest(
-            attributes={TelemetryAttributes.fga_client_request_client_id: client_id},
-            configuration=self.configuration.telemetry,
-        )
+        self._count(self._telemetry.metrics.credentialsRequest, client_id)
         return access_token
 
     def _retire(self) -> None:
         if self._exchange is asyncio.current_task():
             self._exchange = None
+
+    def _count(self, counter, client_id) -> None:
+        try:
+            counter(
+                attributes={
+                    TelemetryAttributes.fga_client_request_client_id: client_id
+                },
+                configuration=self.configuration.telemetry,
+            )
+        except Exception:
+            logger.debug("Could not record token request metric", exc_info=True)
 
     async def get_authentication_header(self, client) -> dict[str, str]:
         """

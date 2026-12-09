@@ -1389,6 +1389,26 @@ class TestTelemetryAndLogging(TokenLifecycleTestCase):
         self.counter_failed.assert_called_once()
         self.counter_ok.assert_not_called()
 
+    def test_metric_error_does_not_fail_a_successful_token_request(self):
+        client = make_client()
+        self.counter_ok.side_effect = RuntimeError("meter broken")
+
+        self.assertEqual(
+            client.get_access_token(rest_client_for(TokenServer(ok("T1")))), "T1"
+        )
+
+        self.counter_ok.assert_called_once()
+        self.assertEqual(client._token_state.access_token, "T1")
+
+    def test_metric_error_does_not_replace_the_token_request_error(self):
+        client = make_client()
+        self.counter_failed.side_effect = RuntimeError("meter broken")
+
+        with self.assertRaises(AuthenticationError):
+            client.get_access_token(rest_client_for(TokenServer(refused())))
+
+        self.counter_failed.assert_called_once()
+
     def test_32_an_interrupt_is_neither_counted_nor_logged(self):
         client = make_client()
         server = TokenServer(KeyboardInterrupt())

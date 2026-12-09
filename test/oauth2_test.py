@@ -26,6 +26,8 @@ from openfga_sdk.exceptions import (
 )
 from openfga_sdk.oauth2 import OAuth2Client
 from openfga_sdk.oauth2_common import new_token_state, utc_now
+from openfga_sdk.telemetry.metrics import TelemetryMetrics
+from openfga_sdk.telemetry.telemetry import Telemetry
 
 
 # Helper function to construct mock response
@@ -1471,6 +1473,28 @@ class TestTokenLifecycle(IsolatedAsyncioTestCase):
         self.assertEqual(
             client._telemetry.metrics.credentialsRequestFailed.call_count, 1
         )
+
+    async def test_metric_error_does_not_fail_a_successful_token_request(self):
+        client = make_client()
+        client._telemetry = Telemetry()
+        with patch.object(
+            TelemetryMetrics,
+            "credentialsRequest",
+            side_effect=RuntimeError("meter broken"),
+        ):
+            self.assertEqual(await client.get_access_token(FakeRest(token_ok())), "T1")
+        self.assertEqual(client._token_state.access_token, "T1")
+
+    async def test_metric_error_does_not_replace_the_token_request_error(self):
+        client = make_client()
+        client._telemetry = Telemetry()
+        with patch.object(
+            TelemetryMetrics,
+            "credentialsRequestFailed",
+            side_effect=RuntimeError("meter broken"),
+        ):
+            with self.assertRaises(AuthenticationError):
+                await client.get_access_token(FakeRest(token_rejected()))
 
     async def test_34_issuer_returns_the_token_the_sdk_already_holds(self):
         client = make_client()
