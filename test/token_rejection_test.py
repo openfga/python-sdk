@@ -4,6 +4,7 @@ one and resends the request once (RFC scenarios 16 to 23, 33, 41).
 """
 
 import asyncio
+import gc
 import json
 
 from datetime import timedelta
@@ -26,6 +27,7 @@ from openfga_sdk.exceptions import (
     AuthenticationError,
     ForbiddenException,
     RateLimitExceededError,
+    ServiceException,
     UnauthorizedException,
 )
 from openfga_sdk.oauth2_common import utc_now
@@ -115,10 +117,13 @@ class Server:
         self.api_calls = []  # (url, token)
         self.on_api_call = None
         self.fail_token = False
+        self.gate: asyncio.Event | None = None
 
     async def __call__(self, method, url, **kwargs):
         await asyncio.sleep(0)
         if url == TOKEN_URL:
+            if self.gate is not None:
+                await self.gate.wait()
             if self.fail_token:
                 return response('{"reason": "no"}', 403)
             self.token_requests += 1
@@ -220,6 +225,43 @@ class TestTokenRejection(IsolatedAsyncioTestCase):
                 self.assertEqual(server.token_requests, 2)
                 self.assertEqual(server.tokens, ["T1", "T1", "T2"])
                 self.assertEqual(self.oauth2._token_state.access_token, "T2")
+
+    async def test_an_overridden_authorization_header_is_not_blamed_on_the_token(
+        self,
+    ):
+        override = {"in": "header", "key": "Authorization", "value": "Bearer other"}
+        for request_auth, recovers in ((None, True), (override, False)):
+            with self.subTest(overridden=request_auth is not None):
+                server = Server(accepts=("T1", "T2"))
+                client = await self.open(server)
+                await self.prime(client)
+                server.accepts = {"T2"}
+
+                async def call():
+                    return await client._api.api_client.call_api(
+                        "/stores/{store_id}/check",
+                        "POST",
+                        path_params={"store_id": STORE_ID},
+                        header_params={"Content-Type": "application/json"},
+                        body={"tuple_key": {}},
+                        response_types_map={200: "CheckResponse"},
+                        auth_settings=["x"],
+                        _return_http_data_only=True,
+                        _request_auth=request_auth,
+                        _oauth2_client=self.oauth2,
+                    )
+
+                if recovers:
+                    self.assertTrue((await call()).allowed)
+                    self.assertEqual(server.tokens, ["T1", "T1", "T2"])
+                    self.assertEqual(server.token_requests, 2)
+                    self.assertEqual(self.oauth2._token_state.access_token, "T2")
+                else:
+                    with self.assertRaises(UnauthorizedException):
+                        await call()
+                    self.assertEqual(server.tokens, ["T1", "other"])
+                    self.assertEqual(server.token_requests, 1)
+                    self.assertEqual(self.oauth2._token_state.access_token, "T1")
 
     async def test_17_token_within_the_age_guard_is_kept(self):
         server = Server(accepts=())
@@ -448,32 +490,72 @@ class TestTokenRejection(IsolatedAsyncioTestCase):
         self.assertEqual(self.oauth2._token_state.access_token, "T1")
 
     async def test_resend_count_continues_across_the_resend(self):
-        server = Server(accepts=("T1", "T2"))
-        client = await self.open(server)
-        await self.prime(client)
-
         def rate_limited(token):
             raise RateLimitExceededError(http_resp=response("{}", 429))
+
+        def server_error(token):
+            raise ServiceException(http_resp=response('{"code": "x"}', 500))
 
         def reject(token):
             raise rejected_by_code()
 
-        server.steps = [
-            rate_limited,
-            reject,
-            lambda token: response('{"allowed": true}'),
-        ]
-        seen = []
-        with patch.object(
-            TelemetryMetrics,
-            "request",
-            side_effect=lambda **kwargs: seen.append(
-                kwargs["attributes"].get(TelemetryAttributes.http_request_resend_count)
-            ),
-        ):
-            await client.check(check_request())
+        def allowed(token):
+            return response('{"allowed": true}')
 
-        self.assertEqual(seen, [0, 1, 2])
+        for name, steps in {
+            "retry before the resend": [rate_limited, reject, allowed],
+            "retries before and after the resend": [
+                server_error,
+                reject,
+                server_error,
+                allowed,
+            ],
+        }.items():
+            with self.subTest(case=name):
+                server = Server(accepts=("T1", "T2"))
+                client = await self.open(server)
+                await self.prime(client)
+                server.steps = list(steps)
+                seen = []
+                with patch.object(
+                    TelemetryMetrics,
+                    "request",
+                    side_effect=lambda **kwargs: seen.append(
+                        kwargs["attributes"].get(
+                            TelemetryAttributes.http_request_resend_count
+                        )
+                    ),
+                ):
+                    await client.check(check_request())
+
+                self.assertEqual(seen, list(range(len(steps))))
+
+    async def test_closing_the_api_cancels_a_held_background_refresh(self):
+        server = Server()
+        client = await self.open(server)
+        await self.prime(client)
+        self.clock.advance(2856 - AGE_GUARD)
+        server.gate = asyncio.Event()
+        reported = []
+        loop = asyncio.get_running_loop()
+        loop.set_exception_handler(lambda _loop, context: reported.append(context))
+        self.addCleanup(loop.set_exception_handler, None)
+
+        # The call is served by the held token while the refresh waits on the gate
+        await client.check(check_request())
+        for _ in range(10):
+            await asyncio.sleep(0)
+        task = self.oauth2._exchange
+        self.assertIsNotNone(task)
+        self.assertFalse(task.done())
+
+        await client._api.close()
+
+        self.assertTrue(task.cancelled())
+        self.assertIsNone(self.oauth2._exchange)
+        del task
+        gc.collect()
+        self.assertEqual(reported, [])
 
     async def test_model_cache_read_recovers_from_a_rejected_token(self):
         server = Server(accepts=("T1", "T2"))
