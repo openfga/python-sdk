@@ -314,11 +314,16 @@ class ApiClient:
         # Raised only for a 401 from the OpenFGA API; a 401 from the token
         # endpoint raises AuthenticationError instead
         except UnauthorizedException as first_attempt:
-            # Resend only when the SDK's own OAuth token was rejected on a
-            # non-streamed call
-            if access_token is None or _streaming or not first_attempt._token_rejected:
-                raise
-            if not oauth2_client.discard_if_past_age_guard(access_token):
+            if (
+                # No OAuth token from the SDK was sent
+                access_token is None
+                # Streamed calls are never resent
+                or _streaming
+                # The 401 doesn't say the token itself was rejected
+                or not first_attempt._token_rejected
+                # Drops the token unless it is too new to be the cause
+                or not oauth2_client.discard_if_past_age_guard(access_token)
+            ):
                 raise
             access_token = await oauth2_client.get_access_token(self.rest_client)
             header_params["Authorization"] = f"Bearer {access_token}"
