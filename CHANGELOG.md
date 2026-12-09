@@ -1,25 +1,5 @@
 # Changelog
 
-## Unreleased
-
-### Added
-
-* refresh the client credentials access token in the background, so API calls don't wait for it. Tune it with the new `TokenRefreshConfiguration` (`ratio`, `jitter_ratio`, `cutoff_in_sec`) passed as `token_refresh_config` to `CredentialConfiguration` ([RFC 42](https://github.com/openfga/rfcs/pull/42))
-* when the server answers 401 and says the access token was rejected, discard the token, fetch a new one and resend the request once ([RFC 42](https://github.com/openfga/rfcs/pull/42))
-* add the `fga-client.credentials.request.failed` counter, enabled by default, for token requests that end without a token after all retries; a failed background refresh also logs a warning ([RFC 42](https://github.com/openfga/rfcs/pull/42))
-* the async client's `close()` now also cancels a running background token refresh
-
-
-### Fixed
-
-* track access token expiry in UTC, so a daylight saving change no longer shifts it
-* after a failed token request, waiting calls no longer each make their own token request
-
-
-### BREAKING CHANGES
-
-* removed the `TOKEN_EXPIRY_THRESHOLD_BUFFER_IN_SEC` and `TOKEN_EXPIRY_JITTER_IN_SEC` constants from `openfga_sdk.constants`; use `TokenRefreshConfiguration` to tune token refresh instead
-
 ## [0.11.0](https://github.com/openfga/python-sdk/compare/v0.10.6...v0.11.0) (2026-12-02)
 
 
