@@ -89,8 +89,8 @@ class TestOAuth2Client(IsolatedAsyncioTestCase):
         """
         client = OAuth2Client(make_credentials())
         client._token_state = state_for(client, "XYZ123", 3600)
-        auth_header = await client.get_authentication_header(None)
-        self.assertEqual(auth_header, {"Authorization": "Bearer XYZ123"})
+        access_token = await client.get_access_token(None)
+        self.assertEqual(access_token, "XYZ123")
 
     def test_constructs_without_credentials(self):
         """
@@ -128,8 +128,8 @@ class TestOAuth2Client(IsolatedAsyncioTestCase):
         rest_client = rest.RESTClientObject(Configuration())
         current_time = utc_now()
         client = OAuth2Client(credentials)
-        auth_header = await client.get_authentication_header(rest_client)
-        self.assertEqual(auth_header, {"Authorization": "Bearer AABBCCDD"})
+        access_token = await client.get_access_token(rest_client)
+        self.assertEqual(access_token, "AABBCCDD")
         self.assertEqual(client._token_state.access_token, "AABBCCDD")
         self.assertGreater(client._token_state.expires_at, current_time)
         self.assertLessEqual(
@@ -185,7 +185,7 @@ class TestOAuth2Client(IsolatedAsyncioTestCase):
         rest_client = rest.RESTClientObject(Configuration())
         client = OAuth2Client(credentials)
         with self.assertRaises(AuthenticationError):
-            await client.get_authentication_header(rest_client)
+            await client.get_access_token(rest_client)
         await rest_client.close()
 
     @patch.object(rest.RESTClientObject, "request")
@@ -218,7 +218,7 @@ class TestOAuth2Client(IsolatedAsyncioTestCase):
         client._token_state = state_for(client, "XYZ123", 3600, age=7200)
 
         with self.assertRaises(AuthenticationError):
-            await client.get_authentication_header(rest_client)
+            await client.get_access_token(rest_client)
         await rest_client.close()
 
     @patch.object(rest.RESTClientObject, "request")
@@ -245,7 +245,7 @@ This is not a JSON response
         client = OAuth2Client(credentials)
 
         with self.assertRaises(AuthenticationError):
-            await client.get_authentication_header(rest_client)
+            await client.get_access_token(rest_client)
         await rest_client.close()
 
     @patch.object(rest.RESTClientObject, "request")
@@ -274,7 +274,7 @@ This is not a JSON response
         client = OAuth2Client(credentials)
 
         with self.assertRaises(AuthenticationError):
-            await client.get_authentication_header(rest_client)
+            await client.get_access_token(rest_client)
         await rest_client.close()
 
     def _client_credentials(self):
@@ -313,10 +313,10 @@ This is not a JSON response
         rest_client = rest.RESTClientObject(configuration)
         client = OAuth2Client(self._client_credentials(), configuration)
 
-        auth_header = await client.get_authentication_header(rest_client)
+        access_token = await client.get_access_token(rest_client)
 
         self.assertEqual(mock_request.call_count, 4)
-        self.assertEqual(auth_header, {"Authorization": "Bearer AABBCCDD"})
+        self.assertEqual(access_token, "AABBCCDD")
         # Exponential backoff from min_wait_in_ms=1: [1, 2), [2, 4), [4, 8) ms
         waits = [call.args[0] for call in mock_sleep.call_args_list]
         self.assertEqual(len(waits), 3)
@@ -346,7 +346,7 @@ This is not a JSON response
         client = OAuth2Client(self._client_credentials(), configuration)
 
         with self.assertRaises(ServiceException):
-            await client.get_authentication_header(rest_client)
+            await client.get_access_token(rest_client)
 
         self.assertEqual(mock_request.call_count, 3)
         self.assertEqual(mock_sleep.call_count, 2)
@@ -370,7 +370,7 @@ This is not a JSON response
         client = OAuth2Client(self._client_credentials(), configuration)
 
         with self.assertRaises(ServiceException):
-            await client.get_authentication_header(rest_client)
+            await client.get_access_token(rest_client)
 
         self.assertEqual(mock_request.call_count, 1)
         await rest_client.close()
@@ -394,11 +394,11 @@ This is not a JSON response
         rest_client = rest.RESTClientObject(configuration)
         client = OAuth2Client(self._client_credentials(), configuration)
 
-        auth_header = await client.get_authentication_header(rest_client)
+        access_token = await client.get_access_token(rest_client)
 
         self.assertEqual(mock_request.call_count, 3)
         self.assertEqual(mock_sleep.call_count, 2)
-        self.assertEqual(auth_header, {"Authorization": "Bearer AABBCCDD"})
+        self.assertEqual(access_token, "AABBCCDD")
         await rest_client.close()
 
     @patch("asyncio.sleep")
@@ -417,7 +417,7 @@ This is not a JSON response
         client = OAuth2Client(self._client_credentials(), configuration)
 
         with self.assertRaises(aiohttp.ServerDisconnectedError):
-            await client.get_authentication_header(rest_client)
+            await client.get_access_token(rest_client)
 
         self.assertEqual(mock_request.call_count, 3)
         self.assertEqual(mock_sleep.call_count, 2)
@@ -444,7 +444,7 @@ This is not a JSON response
                 client = OAuth2Client(self._client_credentials(), configuration)
 
                 with self.assertRaises(type(error)):
-                    await client.get_authentication_header(rest_client)
+                    await client.get_access_token(rest_client)
 
                 self.assertEqual(mock_request.call_count, 1)
                 await rest_client.close()
@@ -469,7 +469,7 @@ This is not a JSON response
         rest_client = rest.RESTClientObject(configuration)
         client = OAuth2Client(self._client_credentials(), configuration)
 
-        await client.get_authentication_header(rest_client)
+        await client.get_access_token(rest_client)
 
         mock_sleep.assert_awaited_once_with(7)
         await rest_client.close()
@@ -521,12 +521,12 @@ This is not a JSON response
         rest_client = rest.RESTClientObject(configuration)
         client = OAuth2Client(credentials, configuration)
 
-        auth_header = await client.get_authentication_header(rest_client)
+        access_token = await client.get_access_token(rest_client)
 
         mock_request.assert_called()
         self.assertEqual(mock_request.call_count, 4)  # 3 retries, 1 success
         self.assertEqual(mock_sleep.call_count, 3)
-        self.assertEqual(auth_header, {"Authorization": "Bearer AABBCCDD"})
+        self.assertEqual(access_token, "AABBCCDD")
 
         await rest_client.close()
 
@@ -555,8 +555,8 @@ This is not a JSON response
         rest_client = rest.RESTClientObject(Configuration())
         current_time = utc_now()
         client = OAuth2Client(credentials)
-        auth_header = await client.get_authentication_header(rest_client)
-        self.assertEqual(auth_header, {"Authorization": "Bearer AABBCCDD"})
+        access_token = await client.get_access_token(rest_client)
+        self.assertEqual(access_token, "AABBCCDD")
         self.assertEqual(client._token_state.access_token, "AABBCCDD")
         self.assertGreater(client._token_state.expires_at, current_time)
         self.assertLessEqual(
@@ -611,8 +611,8 @@ This is not a JSON response
         rest_client = rest.RESTClientObject(Configuration())
         current_time = utc_now()
         client = OAuth2Client(credentials)
-        auth_header = await client.get_authentication_header(rest_client)
-        self.assertEqual(auth_header, {"Authorization": "Bearer AABBCCDD"})
+        access_token = await client.get_access_token(rest_client)
+        self.assertEqual(access_token, "AABBCCDD")
         self.assertEqual(client._token_state.access_token, "AABBCCDD")
         self.assertGreater(client._token_state.expires_at, current_time)
         self.assertLessEqual(
@@ -667,8 +667,8 @@ This is not a JSON response
         rest_client = rest.RESTClientObject(Configuration())
         current_time = utc_now()
         client = OAuth2Client(credentials)
-        auth_header = await client.get_authentication_header(rest_client)
-        self.assertEqual(auth_header, {"Authorization": "Bearer AABBCCDD"})
+        access_token = await client.get_access_token(rest_client)
+        self.assertEqual(access_token, "AABBCCDD")
         self.assertEqual(client._token_state.access_token, "AABBCCDD")
         self.assertGreater(client._token_state.expires_at, current_time)
         self.assertLessEqual(
@@ -723,8 +723,8 @@ This is not a JSON response
         rest_client = rest.RESTClientObject(Configuration())
         current_time = utc_now()
         client = OAuth2Client(credentials)
-        auth_header = await client.get_authentication_header(rest_client)
-        self.assertEqual(auth_header, {"Authorization": "Bearer AABBCCDD"})
+        access_token = await client.get_access_token(rest_client)
+        self.assertEqual(access_token, "AABBCCDD")
         self.assertEqual(client._token_state.access_token, "AABBCCDD")
         self.assertGreater(client._token_state.expires_at, current_time)
         self.assertLessEqual(
@@ -782,8 +782,8 @@ This is not a JSON response
         rest_client = rest.RESTClientObject(Configuration())
         current_time = utc_now()
         client = OAuth2Client(credentials)
-        auth_header = await client.get_authentication_header(rest_client)
-        self.assertEqual(auth_header, {"Authorization": "Bearer AABBCCDD"})
+        access_token = await client.get_access_token(rest_client)
+        self.assertEqual(access_token, "AABBCCDD")
         self.assertEqual(client._token_state.access_token, "AABBCCDD")
         self.assertGreater(client._token_state.expires_at, current_time)
         self.assertLessEqual(
@@ -842,8 +842,8 @@ This is not a JSON response
         rest_client = rest.RESTClientObject(Configuration())
         current_time = utc_now()
         client = OAuth2Client(credentials)
-        auth_header = await client.get_authentication_header(rest_client)
-        self.assertEqual(auth_header, {"Authorization": "Bearer AABBCCDD"})
+        access_token = await client.get_access_token(rest_client)
+        self.assertEqual(access_token, "AABBCCDD")
         self.assertEqual(client._token_state.access_token, "AABBCCDD")
         self.assertGreater(client._token_state.expires_at, current_time)
         self.assertLessEqual(
@@ -898,8 +898,8 @@ This is not a JSON response
         )
         rest_client = rest.RESTClientObject(Configuration())
         client = OAuth2Client(credentials)
-        auth_header = await client.get_authentication_header(rest_client)
-        self.assertEqual(auth_header, {"Authorization": "Bearer AABBCCDD"})
+        access_token = await client.get_access_token(rest_client)
+        self.assertEqual(access_token, "AABBCCDD")
         expected_header = urllib3.response.HTTPHeaderDict(
             {
                 "Accept": "application/json",
@@ -938,12 +938,12 @@ This is not a JSON response
         client._clock = clock
         client._random = lambda: 0.0
 
-        header1 = await client.get_authentication_header(rest_client)
+        token1 = await client.get_access_token(rest_client)
         clock.advance(100)
-        header2 = await client.get_authentication_header(rest_client)
+        token2 = await client.get_access_token(rest_client)
 
-        self.assertEqual(header1, {"Authorization": "Bearer short-lived"})
-        self.assertEqual(header2, {"Authorization": "Bearer refreshed"})
+        self.assertEqual(token1, "short-lived")
+        self.assertEqual(token2, "refreshed")
         self.assertEqual(mock_request.call_count, 2)
         await rest_client.close()
 
@@ -961,13 +961,11 @@ This is not a JSON response
 
         with patch.object(client, "_request_token", side_effect=mock_request_token):
             results = await asyncio.gather(
-                *[client.get_authentication_header(None) for _ in range(5)]
+                *[client.get_access_token(None) for _ in range(5)]
             )
 
         self.assertEqual(len(obtain_calls), 1)
-        self.assertTrue(
-            all(r == {"Authorization": "Bearer concurrent-token"} for r in results)
-        )
+        self.assertTrue(all(r == "concurrent-token" for r in results))
 
     @patch.object(rest.RESTClientObject, "request")
     async def test_get_authentication_with_scopes_no_audience(self, mock_request):
@@ -994,8 +992,8 @@ This is not a JSON response
         )
         rest_client = rest.RESTClientObject(Configuration())
         client = OAuth2Client(credentials)
-        auth_header = await client.get_authentication_header(rest_client)
-        self.assertEqual(auth_header, {"Authorization": "Bearer AABBCCDD"})
+        access_token = await client.get_access_token(rest_client)
+        self.assertEqual(access_token, "AABBCCDD")
         expected_header = urllib3.response.HTTPHeaderDict(
             {
                 "Accept": "application/json",
@@ -1624,8 +1622,8 @@ class TestTokenLifecycle(IsolatedAsyncioTestCase):
 
     async def test_authentication_header_compat(self):
         client = make_client()
-        header = await client.get_authentication_header(FakeRest(token_ok("T1")))
-        self.assertEqual(header, {"Authorization": "Bearer T1"})
+        access_token = await client.get_access_token(FakeRest(token_ok("T1")))
+        self.assertEqual(access_token, "T1")
 
     async def test_refresh_config_is_read_and_validated(self):
         client = make_client(refresh_config=TokenRefreshConfiguration(ratio=0.5))

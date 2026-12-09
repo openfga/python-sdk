@@ -231,12 +231,6 @@ class OAuth2Client:
         except Exception:
             logger.debug("Could not record token request metric", exc_info=True)
 
-    async def get_authentication_header(self, client) -> dict[str, str]:
-        """
-        If configured, return the header for authentication
-        """
-        return {"Authorization": f"Bearer {await self.get_access_token(client)}"}
-
     def discard_if_past_age_guard(self, access_token: str) -> bool:
         """
         Drop the stored token if it is the one that was rejected and is old enough.
