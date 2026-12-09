@@ -156,24 +156,22 @@ class OAuth2Client:
         """
         Return the access token, starting a refresh in the background when it is due
         """
-        token = self._token_state
-        if token is not None and self._clock() < token.refresh_at:
-            return token.access_token
+        t = self._token_state
+        if t is not None and self._clock() < t.refresh_at:
+            return t.access_token
 
         owner = False
         with self._lock:
-            token = self._token_state
+            t = self._token_state
             now = self._clock()
-            if token is not None and now < token.refresh_at:
-                return token.access_token
-            if token is not None and now < token.expires_at:
-                if token.is_retry and retry_inside_cutoff(
-                    token, now, self._refresh_config
-                ):
-                    self._token_state = deferred_until_expiry(token)
+            if t is not None and now < t.refresh_at:
+                return t.access_token
+            if t is not None and now < t.expires_at:
+                if t.is_retry and retry_inside_cutoff(t, now, self._refresh_config):
+                    self._token_state = deferred_until_expiry(t)
                 else:
                     self._start_background_locked(client)
-                return token.access_token
+                return t.access_token
             future = self._exchange
             if future is None:
                 future = Future()
