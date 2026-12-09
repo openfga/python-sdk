@@ -814,7 +814,7 @@ def rest_client_for(server):
 
 
 def background_threads():
-    return [t for t in threading.enumerate() if t.name == "openfga-token-refresh"]
+    return [t for t in threading.enumerate() if t.name == "openfga-token-exchange"]
 
 
 def join_background():

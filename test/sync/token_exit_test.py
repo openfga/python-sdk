@@ -47,7 +47,7 @@ class Endpoint:
 assert oauth2.get_access_token(Endpoint()) == "T1"
 if mode == "fail":
     for thread in threading.enumerate():
-        if thread.name == "openfga-token-refresh":
+        if thread.name == "openfga-token-exchange":
             thread.join(10)
     assert oauth2._token_state.is_retry
 print("done")

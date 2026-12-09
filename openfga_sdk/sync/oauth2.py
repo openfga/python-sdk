@@ -216,7 +216,7 @@ class OAuth2Client:
             target=self._run_exchange_in_background,
             args=(future, client),
             daemon=True,
-            name="openfga-token-refresh",
+            name="openfga-token-exchange",
         ).start()
 
     def _run_exchange_in_background(self, future, client) -> None:
