@@ -5,8 +5,9 @@ import threading
 import time
 import weakref
 
+from collections.abc import Callable
 from concurrent.futures import Future
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from openfga_sdk.configuration import Configuration
 from openfga_sdk.constants import MAX_BACKOFF_TIME_IN_SEC
@@ -67,8 +68,8 @@ class OAuth2Client:
         self._token_state: _TokenState | None = None
         self._exchange: Future[str] | None = None
         self._lock = threading.Lock()
-        self._clock = utc_now
-        self._random = random.random
+        self._clock: Callable[[], datetime] = utc_now
+        self._random: Callable[[], float] = random.random
         self._telemetry = Telemetry()
 
         if configuration is None:
@@ -85,30 +86,20 @@ class OAuth2Client:
         """
         token_url, post_params, headers = build_token_request(self._credentials)
 
+        retry_params = self.configuration.retry_params
         max_retry = (
-            self.configuration.retry_params.max_retry
-            if (
-                self.configuration.retry_params is not None
-                and self.configuration.retry_params.max_retry is not None
-            )
+            retry_params.max_retry
+            if retry_params is not None and retry_params.max_retry is not None
             else 0
         )
-
         min_wait_in_ms = (
-            self.configuration.retry_params.min_wait_in_ms
-            if (
-                self.configuration.retry_params is not None
-                and self.configuration.retry_params.min_wait_in_ms is not None
-            )
+            retry_params.min_wait_in_ms
+            if retry_params is not None and retry_params.min_wait_in_ms is not None
             else 0
         )
-
         max_wait_in_sec = (
-            self.configuration.retry_params.max_wait_in_sec
-            if (
-                self.configuration.retry_params is not None
-                and self.configuration.retry_params.max_wait_in_sec is not None
-            )
+            retry_params.max_wait_in_sec
+            if retry_params is not None and retry_params.max_wait_in_sec is not None
             else MAX_BACKOFF_TIME_IN_SEC
         )
 
