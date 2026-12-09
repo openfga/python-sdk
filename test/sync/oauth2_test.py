@@ -5,7 +5,7 @@ from collections import deque
 from concurrent.futures import Future
 from datetime import datetime, timedelta, timezone
 from unittest import IsolatedAsyncioTestCase, TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import urllib3
 
@@ -29,8 +29,10 @@ from openfga_sdk.telemetry.metrics import TelemetryMetrics
 
 
 # Helper function to construct mock response
-def mock_response(body, status):
-    headers = urllib3.response.HTTPHeaderDict({"content-type": "application/json"})
+def mock_response(body, status, headers=None):
+    headers = urllib3.response.HTTPHeaderDict(
+        {"content-type": "application/json", **(headers or {})}
+    )
     obj = urllib3.HTTPResponse(body, headers, status, preload_content=False)
     return rest.RESTResponse(obj, obj.data)
 
@@ -382,10 +384,13 @@ This is not a JSON response
         error_body = '{"code": "internal_error", "message": "Internal Server Error"}'
         response_body = '{"expires_in": 120, "access_token": "AABBCCDD"}'
 
+        retry_after = {"Retry-After": "120"}
         mock_request.side_effect = [
-            ServiceException(http_resp=mock_response(error_body, 500)),
-            RateLimitExceededError(http_resp=mock_response(error_body, 429)),
-            ServiceException(http_resp=mock_response(error_body, 503)),
+            ServiceException(http_resp=mock_response(error_body, 500, retry_after)),
+            RateLimitExceededError(
+                http_resp=mock_response(error_body, 429, retry_after)
+            ),
+            ServiceException(http_resp=mock_response(error_body, 503, retry_after)),
             mock_response(response_body, 200),
         ]
 
@@ -400,7 +405,8 @@ This is not a JSON response
 
         self.assertEqual(mock_request.call_count, 4)
         self.assertEqual(access_token, "AABBCCDD")
-        # Exponential backoff from min_wait_in_ms=1: [1, 2), [2, 4), [4, 8) ms
+        # Exponential backoff from min_wait_in_ms=1 [1, 2), [2, 4), [4, 8) ms
+        # and never the 120 s of Retry-After
         waits = [call.args[0] for call in mock_sleep.call_args_list]
         self.assertEqual(len(waits), 3)
         for attempt, wait in enumerate(waits):
@@ -889,6 +895,30 @@ class TestTokenState(TokenLifecycleTestCase):
         self.assertEqual(state.age_guard, timedelta(seconds=30))
         self.assertFalse(state.is_retry)
 
+    def test_3_the_refresh_point_is_drawn_once_per_token(self):
+        draws = []
+        client = make_client()
+        client._random = lambda: draws.append(1) or 0.0
+        server = TokenServer(ok("T1"), ok("T2"))
+        rest_client = rest_client_for(server)
+
+        client.get_access_token(rest_client)
+        refresh_at = client._token_state.refresh_at
+        self.assertEqual(len(draws), 1)
+        for seconds in (10, 20, 30):
+            client._clock.set(seconds)
+            self.assertEqual(client.get_access_token(rest_client), "T1")
+        self.assertEqual(server.calls, 1)
+        self.assertEqual(len(draws), 1)
+        self.assertEqual(client._token_state.refresh_at, refresh_at)
+
+        client._clock.set(800)
+        client.get_access_token(rest_client)
+        join_background()
+        self.assertEqual(client.get_access_token(rest_client), "T2")
+        self.assertEqual(server.calls, 2)
+        self.assertEqual(len(draws), 2)
+
     def test_5_expiry_counts_from_when_the_response_arrived(self):
         client = make_client()
 
@@ -1097,18 +1127,28 @@ class TestBackgroundRefresh(TokenLifecycleTestCase):
         self.assertFalse(client._token_state.is_retry)
 
     def test_14_background_requests_retry_like_foreground_requests(self):
+        retry_after = {"Retry-After": "120"}
         client, rest_client, server = self.primed(
-            TokenServer(ok("T1"), server_error(), server_error(), ok("T2")),
+            TokenServer(
+                ok("T1"),
+                ServiceException(http_resp=mock_response("{}", 503, retry_after)),
+                RateLimitExceededError(http_resp=mock_response("{}", 429, retry_after)),
+                ok("T2"),
+            ),
             max_retry=2,
         )
         client._clock.set(800)
 
-        with patch("time.sleep") as sleep:
+        # Retry-After is ignored, every wait is the jittered back-off
+        with (
+            patch("openfga_sdk.sync.oauth2.jitter", return_value=7.0),
+            patch("time.sleep") as sleep,
+        ):
             client.get_access_token(rest_client)
             join_background()
 
         self.assertEqual(server.calls, 3)
-        self.assertEqual(sleep.call_count, 2)
+        self.assertEqual(sleep.call_args_list, [call(7.0), call(7.0)])
         self.assertEqual(client.get_access_token(rest_client), "T2")
 
     def test_15_an_exchange_failing_before_the_request_returns_clears_its_record(self):
