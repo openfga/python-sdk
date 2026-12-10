@@ -960,9 +960,9 @@ class ApiClient:
 
         # Only report the access token if it is the one being sent, so a 401
         # for an overridden Authorization header doesn't discard it.
-        if (
-            access_token is not None
-            and headers.get("Authorization") != f"Bearer {access_token}"
+        if access_token is not None and any(
+            key.lower() == "authorization" and value != f"Bearer {access_token}"
+            for key, value in headers.items()
         ):
             return None
         return access_token

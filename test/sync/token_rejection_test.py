@@ -542,3 +542,16 @@ class TestSentToken(TestCase):
             )
         self.assertIsNone(used)
         self.assertEqual(headers["Authorization"], "Bearer other")
+
+    def test_reports_nothing_when_a_lowercase_header_overrides_the_token(self):
+        override = {"in": "header", "key": "authorization", "value": "Bearer other"}
+        with ApiClient(configuration()) as api_client:
+            headers = {}
+            used = api_client.update_params_for_auth(
+                headers,
+                [],
+                ["custom"],
+                request_auth=override,
+                oauth2_client=self.FakeOAuth2(),
+            )
+        self.assertIsNone(used)
