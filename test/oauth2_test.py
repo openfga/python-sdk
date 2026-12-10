@@ -21,6 +21,7 @@ from openfga_sdk.credentials import (
 )
 from openfga_sdk.exceptions import (
     AuthenticationError,
+    FgaValidationException,
     RateLimitExceededError,
     ServiceException,
 )
@@ -1686,7 +1687,7 @@ class TestTokenLifecycle(IsolatedAsyncioTestCase):
     async def test_refresh_config_is_read_and_validated(self):
         client = make_client(refresh_config=TokenRefreshConfiguration(ratio=0.5))
         self.assertEqual(client._refresh_config.ratio, 0.5)
-        with self.assertRaises(Exception):
+        with self.assertRaises(FgaValidationException):
             OAuth2Client(
                 make_credentials(token_refresh_config=_invalid_refresh_config())
             )

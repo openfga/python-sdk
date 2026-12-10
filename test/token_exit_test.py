@@ -74,7 +74,7 @@ SCRIPT = textwrap.dedent(
         assert rest_client.calls == 2, rest_client.calls
 
 
-    logging.basicConfig(level=logging.CRITICAL)
+    logging.getLogger("openfga_sdk").setLevel(logging.CRITICAL)
     asyncio.run(main())
     print("done")
     """

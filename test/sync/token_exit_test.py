@@ -22,6 +22,7 @@ from openfga_sdk.oauth2_common import new_token_state
 from openfga_sdk.sync.oauth2 import OAuth2Client
 
 mode = sys.argv[1]
+requested = threading.Event()
 configuration = Configuration()
 configuration.retry_params.max_retry = 0
 credentials = Credentials(
@@ -39,6 +40,7 @@ oauth2._token_state = new_token_state(
 
 class Endpoint:
     def request(self, **kwargs):
+        requested.set()
         if mode == "hang":
             threading.Event().wait()
         raise ServiceException(status=500, reason="boom")
@@ -50,6 +52,8 @@ if mode == "fail":
         if thread.name == "openfga-token-exchange":
             thread.join(10)
     assert oauth2._token_state.is_retry
+if mode == "hang":
+    assert requested.wait(5), "the background refresh never reached the endpoint"
 print("done")
 """
 

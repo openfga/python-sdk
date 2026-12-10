@@ -66,6 +66,7 @@ class TestForkSafety(TestCase):
         holder.start()
         self.assertTrue(holding.wait(10))
         read_end, write_end = os.pipe()
+        write_end_open = True
 
         try:
             with warnings.catch_warnings():
@@ -84,6 +85,7 @@ class TestForkSafety(TestCase):
                     os._exit(status)
 
             os.close(write_end)
+            write_end_open = False
             deadline = time.monotonic() + 30
             finished = None
             while time.monotonic() < deadline:
@@ -106,3 +108,5 @@ class TestForkSafety(TestCase):
             release.set()
             holder.join(10)
             os.close(read_end)
+            if write_end_open:
+                os.close(write_end)

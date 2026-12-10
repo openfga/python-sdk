@@ -497,16 +497,29 @@ class TestSyncBatchCheckMergeEquivalentChecks(TestCase):
     def test_sends_unmerged_when_the_read_fails_after_renewing_the_token(
         self, mock_request, mock_fallback
     ):
-        server = FakeServer(model_error=rate_limited, token=short_lived_token_issued)
+        server = FakeServer(
+            model_error=rate_limited,
+            token=lambda: json.dumps({"access_token": "T1", "expires_in": 3600}),
+        )
         mock_request.side_effect = server
 
         with OpenFgaClient(token_configuration()) as client:
+            client.batch_check(ClientBatchCheckRequest(checks=checks()))
+            self.assertEqual(server.token_requests, 1)
+
+            # The token expires, and the token endpoint now issues another one
             client._api._oauth2_client._clock = JumpingClock()
+            server.token = lambda: json.dumps(
+                {"access_token": "T2", "expires_in": 3600}
+            )
+
             with self.assertLogs("openfga_sdk.client._model_cache_base", "WARNING"):
                 response = self.batch_check(client, checks())
 
         self.assertEqual(server.model_reads, 1)
-        self.assertEqual(sent_checks(server), UNMERGED)
+        self.assertEqual(server.model_read_headers[0]["Authorization"], "Bearer T2")
+        self.assertEqual(sent_checks(server)[-4:], UNMERGED)
+        self.assertEqual(len(server.sent), 2)
         self.assertEqual(response.checks_sent, 4)
         mock_fallback.assert_called_once()
 
