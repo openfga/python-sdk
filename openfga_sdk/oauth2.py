@@ -24,11 +24,12 @@ from openfga_sdk.oauth2_common import (
     jitter,
     new_token_state,
     parse_token_response,
+    record_token_metric,
     retry_inside_cutoff,
     utc_now,
+    warn_background_failure,
 )
 from openfga_sdk.rest import NETWORK_ERRORS
-from openfga_sdk.telemetry.attributes import TelemetryAttributes
 from openfga_sdk.telemetry.telemetry import Telemetry
 
 
@@ -198,38 +199,25 @@ class OAuth2Client:
                 self._token_state = state
             # Report real errors only, not cancellation, Ctrl-C or exit
             if isinstance(err, Exception):
-                self._count(self._telemetry.metrics.credentialsRequestFailed, client_id)
+                record_token_metric(
+                    self._telemetry.metrics.credentialsRequestFailed,
+                    client_id,
+                    self.configuration.telemetry,
+                )
                 if background:
-                    remaining = (
-                        max(0.0, (previous_state.expires_at - now).total_seconds())
-                        if previous_state is not None
-                        else 0.0
-                    )
-                    logger.warning(
-                        "Background token refresh failed (%s: %s); current token expires in %.1f seconds",
-                        type(err).__name__,
-                        err,
-                        remaining,
-                    )
+                    warn_background_failure(logger, err, previous_state, now)
             raise
 
-        self._count(self._telemetry.metrics.credentialsRequest, client_id)
+        record_token_metric(
+            self._telemetry.metrics.credentialsRequest,
+            client_id,
+            self.configuration.telemetry,
+        )
         return access_token
 
     def _retire(self) -> None:
         if self._exchange is asyncio.current_task():
             self._exchange = None
-
-    def _count(self, counter, client_id) -> None:
-        try:
-            counter(
-                attributes={
-                    TelemetryAttributes.fga_client_request_client_id: client_id
-                },
-                configuration=self.configuration.telemetry,
-            )
-        except Exception:
-            logger.debug("Could not record token request metric", exc_info=True)
 
     def discard_if_past_age_guard(self, access_token: str) -> bool:
         """
