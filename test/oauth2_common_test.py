@@ -353,3 +353,10 @@ def test_parse_http_list_contract(value, expected):
     from urllib.request import parse_http_list
 
     assert parse_http_list(value) == expected
+
+
+def test_backed_off_with_a_huge_cutoff_defers_to_expiry():
+    state = state_expiring_at(T0 + sec(100))
+    out = backed_off(state, T0 + sec(10), cfg(10**14))
+    assert out.is_retry is True
+    assert out.refresh_at == state.expires_at

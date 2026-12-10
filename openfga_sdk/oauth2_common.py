@@ -84,7 +84,7 @@ def retry_inside_cutoff(
     """
     Whether a retry at `at` would fall inside the last cutoff seconds of the token's life
     """
-    return state.expires_at - at <= timedelta(seconds=config.cutoff_in_sec)
+    return (state.expires_at - at).total_seconds() <= config.cutoff_in_sec
 
 
 def deferred_until_expiry(state: _TokenState) -> _TokenState:
