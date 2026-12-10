@@ -91,8 +91,9 @@ class ModelCache(ModelCacheBase):
         options: dict[str, int | str | dict[str, int | str]] | None,
     ) -> ModelAliases:
         """
-        Read the model and work out its aliases. The read is never retried. If the SDK
-        can't get an access token for it, the error is a TokenRequestError.
+        Read the model and work out its aliases. The read is not retried, apart from
+        the single resend after a rejected token. If the SDK can't get an access
+        token for it, the error is a TokenRequestError.
         """
         try:
             response = model_reader(api, _TokenRequests).read_authorization_model(

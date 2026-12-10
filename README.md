@@ -207,9 +207,9 @@ async def main():
 
 ##### Token Refresh
 
-The SDK refreshes the access token in the background, so API calls don't wait for a new token. A refresh starts after a fraction (`ratio`) of the token's usable lifetime, plus a random extra fraction of up to `jitter_ratio`, so that many clients don't refresh at the same moment. The usable lifetime is `expires_in` minus a buffer of `min(30 s, expires_in / 2)`. Idle clients make no token requests.
+The SDK refreshes the access token in the background, so calls made while a usable token remains don't wait for a new one. The first call, and a call made after the token has expired, wait for a token request. A refresh starts after a fraction (`ratio`) of the token's usable lifetime, plus a random extra fraction of up to `jitter_ratio`, so that many clients don't refresh at the same moment. The usable lifetime is `expires_in` minus a buffer of `min(30 s, expires_in / 2)`. Idle clients make no token requests.
 
-If a refresh fails, the SDK keeps using the current token until it expires and retries after half of the remaining time. It doesn't retry in the last `cutoff_in_sec` seconds. Concurrent calls share one token request.
+If a refresh fails, the SDK keeps using the current token until it expires and retries after half of the remaining time. It doesn't schedule another background attempt in the last `cutoff_in_sec` seconds. Retries inside a token request that is already under way (see `max_retry`) aren't affected. Concurrent calls share one token request.
 
 You can tune this with `TokenRefreshConfiguration`. All settings are optional, and the same options apply to the sync and async clients.
 
@@ -232,17 +232,17 @@ credentials = Credentials(
 )
 ```
 
-| Setting         | Range        | Default | Description                                                                                 |
-| --------------- | ------------ | ------- | ------------------------------------------------------------------------------------------- |
-| `ratio`         | 0.5 to 0.9   | 0.8     | Fraction of the usable lifetime after which the background refresh starts                   |
-| `jitter_ratio`  | 0 to 0.4     | 0.1     | Upper bound of the random fraction added to `ratio`. `ratio` plus jitter is capped at 0.9   |
-| `cutoff_in_sec` | integer >= 0 | 60      | Seconds before expiry in which a failed refresh is no longer retried. 0 disables the cutoff |
+| Setting         | Range        | Default | Description                                                                                                      |
+| --------------- | ------------ | ------- | ---------------------------------------------------------------------------------------------------------------- |
+| `ratio`         | 0.5 to 0.9   | 0.8     | Fraction of the usable lifetime after which the background refresh starts                                        |
+| `jitter_ratio`  | 0 to 0.4     | 0.1     | Upper bound of the random fraction added to `ratio`. `ratio` plus jitter is capped at 0.9                        |
+| `cutoff_in_sec` | integer >= 0 | 60      | Seconds before expiry in which no further background refresh is scheduled after a failure. 0 disables the cutoff |
 
 Invalid values raise `FgaValidationException` when the configuration object is built or the client is created.
 
 > **Note:** With the defaults, tokens of about 10.5 minutes (630 seconds) or less get only one background refresh attempt. To give short-lived tokens room for a retry, lower `ratio` (for example `0.5`) and `cutoff_in_sec` (for example `30`).
 
-If the server answers `401` and says the token was rejected (OpenFGA error codes `invalid_claims` or `auth_failed_invalid_*`, or a `WWW-Authenticate: Bearer error="invalid_token"` header), the SDK discards the token, fetches a new one and resends the request once. It doesn't do this when the token was received within the last `min(30 s, usable lifetime / 2)`, and returns the `401` instead. Streamed calls such as `streamed_list_objects`, `403` responses and other `401` responses are unchanged. The resend doesn't count against `max_retry`.
+When the request uses a token the SDK got through `client_credentials` (not `api_token` or an `Authorization` header you set yourself), and the server answers `401` and says the token was rejected (OpenFGA error codes `invalid_claims` or `auth_failed_invalid_*`, or a `WWW-Authenticate: Bearer error="invalid_token"` header), the SDK discards the token, fetches a new one and resends the request once. It doesn't do this when the token was received within the last `min(30 s, usable lifetime / 2)`, and returns the `401` instead. Streamed calls such as `streamed_list_objects`, `403` responses and other `401` responses are unchanged. The resend doesn't count against `max_retry`.
 
 A token request that ends without a token after all retries is counted by the `fga-client.credentials.request.failed` metric (see [OpenTelemetry](#opentelemetry)). A failed background refresh also logs a warning on the `openfga_sdk` logger.
 
