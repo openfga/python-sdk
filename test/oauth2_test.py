@@ -1603,6 +1603,34 @@ class TestTokenLifecycle(IsolatedAsyncioTestCase):
         await settle()
         self.assertEqual(loop_errors, [])
 
+    async def test_37_close_does_not_swallow_cancellation_of_its_caller(self):
+        client = make_client()
+        rest_client = FakeRest(token_ok("T1"), token_ok("T2"))
+        await client.get_access_token(rest_client)
+        client._clock.advance(REFRESH)
+        unwind = asyncio.Event()
+        self.addCleanup(unwind.set)
+
+        async def slow_to_unwind(**_kwargs):
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                await unwind.wait()
+                raise
+
+        rest_client.request = slow_to_unwind
+        await client.get_access_token(rest_client)
+        await settle()
+        self.assertIsNotNone(client._exchange)
+
+        closing = asyncio.ensure_future(client.close())
+        await settle()
+        self.assertFalse(closing.done())
+        closing.cancel()
+        unwind.set()
+        with self.assertRaises(asyncio.CancelledError):
+            await asyncio.wait_for(closing, 5)
+
     async def test_37_close_without_an_exchange_is_a_noop(self):
         client = make_client()
         await client.close()

@@ -1,5 +1,4 @@
 import asyncio
-import contextlib
 import logging
 import random
 
@@ -236,8 +235,7 @@ class OAuth2Client:
 
     async def close(self) -> None:
         task = self._exchange
+        self._exchange = None
         if task is not None and not task.done():
             task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await task
-        self._exchange = None
+            await asyncio.gather(task, return_exceptions=True)
