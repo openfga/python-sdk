@@ -11,6 +11,7 @@ from datetime import timedelta
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
 
+import aiohttp
 import urllib3
 
 from openfga_sdk import rest
@@ -529,6 +530,32 @@ class TestTokenRejection(IsolatedAsyncioTestCase):
                     await client.check(check_request())
 
                 self.assertEqual(seen, list(range(len(steps))))
+
+    async def test_a_network_error_attempt_carries_no_stale_response_attributes(self):
+        def reject(token):
+            raise rejected_by_code()
+
+        def network_error(token):
+            raise aiohttp.ClientConnectionError("down")
+
+        def allowed(token):
+            return response('{"allowed": true}')
+
+        server = Server(accepts=("T1", "T2"))
+        client = await self.open(server)
+        await self.prime(client)
+        server.steps = [reject, network_error, allowed]
+        seen = []
+        with patch.object(
+            TelemetryMetrics,
+            "request",
+            side_effect=lambda **kwargs: seen.append(
+                kwargs["attributes"].get(TelemetryAttributes.http_response_status_code)
+            ),
+        ):
+            await client.check(check_request())
+
+        self.assertEqual(seen, [401, None, 200])
 
     async def test_closing_the_api_cancels_a_held_background_refresh(self):
         server = Server()

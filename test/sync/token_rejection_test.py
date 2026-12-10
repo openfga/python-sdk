@@ -435,6 +435,28 @@ class TestRejectedToken(TokenRejectionTestCase):
                 self.assertEqual(server.api_tokens[-1], "T2")
                 self.assertEqual(server.token_requests, 1)
 
+    def test_a_network_error_attempt_carries_no_stale_response_attributes(self):
+        plan = {
+            1: rejected_by_code,
+            2: lambda: urllib3.exceptions.ProtocolError("down"),
+        }
+        server = Server()
+        client = self.open(server, max_retry=1)
+        statuses = []
+
+        def record(attributes=None, **_):
+            statuses.append(
+                attributes.get(TelemetryAttributes.http_response_status_code)
+            )
+
+        server.verdict = (
+            lambda token, number: plan[number]() if number in plan else None
+        )
+        with patch.object(TelemetryMetrics, "request", side_effect=record):
+            self.assertTrue(client.check(check_request()).allowed)
+
+        self.assertEqual(statuses, [401, None, 200])
+
     def test_41_a_clock_set_back_still_discards_the_token(self):
         server = Server()
         client = self.open(server, age=0)

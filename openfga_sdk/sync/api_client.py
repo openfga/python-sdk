@@ -374,6 +374,15 @@ class ApiClient:
         # first send and the resend, so it keeps counting.
         for retry in range(max_retry + 1):
             resend_count = next(attempts)
+            # Drop what an earlier attempt took from its response, so an attempt
+            # that gets no response doesn't report the previous one's.
+            for stale in (
+                TelemetryAttributes.http_response_status_code,
+                TelemetryAttributes.http_client_request_duration,
+                TelemetryAttributes.http_server_request_duration,
+                TelemetryAttributes.fga_client_response_model_id,
+            ):
+                _telemetry_attributes.pop(stale, None)
             _telemetry_attributes[TelemetryAttributes.http_request_resend_count] = (
                 resend_count
             )
