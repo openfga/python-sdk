@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import logging
 import math
 import random
 import re
@@ -27,10 +28,14 @@ from openfga_sdk.constants import (
 )
 from openfga_sdk.exceptions import AuthenticationError
 from openfga_sdk.models.auth_error_code import AuthErrorCode
+from openfga_sdk.telemetry.attributes import TelemetryAttributes
 
 
 if TYPE_CHECKING:
     from openfga_sdk.credentials import Credentials, TokenRefreshConfiguration
+
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -265,3 +270,40 @@ def jitter(loop_count, min_wait_in_ms):
     if maximum <= minimum:
         return minimum / 1000
     return random.randrange(minimum, maximum) / 1000
+
+
+def record_token_metric(counter, client_id, configuration) -> None:
+    """
+    Record a token request metric. A failure to record it is logged and ignored.
+    """
+    try:
+        counter(
+            attributes={TelemetryAttributes.fga_client_request_client_id: client_id},
+            configuration=configuration,
+        )
+    except Exception:
+        logger.debug("Could not record token request metric", exc_info=True)
+
+
+def warn_background_failure(
+    log: logging.Logger,
+    err: BaseException,
+    previous_state: _TokenState | None,
+    now: datetime,
+) -> None:
+    """
+    Log one warning for a failed background refresh, with the time the current
+    token has left.
+    """
+    remaining = (
+        max(0.0, (previous_state.expires_at - now).total_seconds())
+        if previous_state is not None
+        else 0.0
+    )
+    log.warning(
+        "Background token refresh failed (%s: %s); "
+        "current token expires in %.1f seconds",
+        type(err).__name__,
+        err,
+        remaining,
+    )

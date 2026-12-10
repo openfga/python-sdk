@@ -25,11 +25,12 @@ from openfga_sdk.oauth2_common import (
     jitter,
     new_token_state,
     parse_token_response,
+    record_token_metric,
     retry_inside_cutoff,
     utc_now,
+    warn_background_failure,
 )
 from openfga_sdk.sync.rest import NETWORK_ERRORS
-from openfga_sdk.telemetry.attributes import TelemetryAttributes
 from openfga_sdk.telemetry.telemetry import Telemetry
 
 
@@ -202,13 +203,24 @@ class OAuth2Client:
             return
         future: Future[str] = Future()
         self._exchange = future
-        threading.Thread(
-            target=self._run_exchange_in_background,
-            args=(future, client),
-            # Never delays exit and can't be cancelled, so there is no close()
-            daemon=True,
-            name="openfga-token-exchange",
-        ).start()
+        try:
+            threading.Thread(
+                target=self._run_exchange_in_background,
+                args=(future, client),
+                # Never delays exit and can't be cancelled, so there is no close()
+                daemon=True,
+                name="openfga-token-exchange",
+            ).start()
+        except RuntimeError as err:
+            # No other thread has seen the future, so just drop it and back off
+            self._exchange = None
+            previous_state, now = self._back_off_locked()
+            record_token_metric(
+                self._telemetry.metrics.credentialsRequestFailed,
+                self._credentials.configuration.client_id,
+                self.configuration.telemetry,
+            )
+            warn_background_failure(logger, err, previous_state, now)
 
     def _run_exchange_in_background(self, future, client) -> None:
         try:
@@ -216,6 +228,17 @@ class OAuth2Client:
         except BaseException:
             # Already recorded on the future and logged; nothing may reach excepthook
             pass
+
+    def _back_off_locked(self) -> tuple[_TokenState | None, datetime]:
+        """
+        Back off the stored token after a failed refresh. Caller holds the lock.
+        """
+        previous_state = self._token_state
+        now = self._clock()
+        state = backed_off(previous_state, now, self._refresh_config)
+        if state is not None:
+            self._token_state = state
+        return previous_state, now
 
     def _retire_locked(self, future) -> None:
         if self._exchange is future:
@@ -240,42 +263,27 @@ class OAuth2Client:
                 )
                 self._retire_locked(future)
         except BaseException as err:
-            with self._lock:
-                previous_state = self._token_state
-                self._retire_locked(future)
-                now = self._clock()
-                state = backed_off(previous_state, now, self._refresh_config)
-                if state is not None:
-                    self._token_state = state
-            # Report real errors only, not cancellation, Ctrl-C or exit
-            if isinstance(err, Exception):
-                self._count(self._telemetry.metrics.credentialsRequestFailed, client_id)
-                if background:
-                    remaining = (
-                        max(0.0, (previous_state.expires_at - now).total_seconds())
-                        if previous_state is not None
-                        else 0.0
+            try:
+                with self._lock:
+                    self._retire_locked(future)
+                    previous_state, now = self._back_off_locked()
+                # Report real errors only, not cancellation, Ctrl-C or exit
+                if isinstance(err, Exception):
+                    record_token_metric(
+                        self._telemetry.metrics.credentialsRequestFailed,
+                        client_id,
+                        self.configuration.telemetry,
                     )
-                    logger.warning(
-                        "Background token refresh failed (%s: %s); current token expires in %.1f seconds",
-                        type(err).__name__,
-                        err,
-                        remaining,
-                    )
-            future.set_exception(err)
+                    if background:
+                        warn_background_failure(logger, err, previous_state, now)
+            finally:
+                future.set_exception(err)
             raise
 
-        self._count(self._telemetry.metrics.credentialsRequest, client_id)
+        record_token_metric(
+            self._telemetry.metrics.credentialsRequest,
+            client_id,
+            self.configuration.telemetry,
+        )
         future.set_result(access_token)
         return access_token
-
-    def _count(self, counter, client_id) -> None:
-        try:
-            counter(
-                attributes={
-                    TelemetryAttributes.fga_client_request_client_id: client_id
-                },
-                configuration=self.configuration.telemetry,
-            )
-        except Exception:
-            logger.debug("Could not record token request metric", exc_info=True)

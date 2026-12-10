@@ -1292,6 +1292,24 @@ class TestForegroundExchange(TokenLifecycleTestCase):
         self.assertEqual(len(errors), 2)
         self.assertTrue(all(isinstance(e, ServiceException) for e in errors))
 
+    def test_waiters_get_the_error_even_if_failure_handling_raises(self):
+        class Exploding(logging.Handler):
+            def emit(self, record):
+                raise RuntimeError("handler failed")
+
+        handler = Exploding()
+        sync_logger = logging.getLogger("openfga_sdk.sync.oauth2")
+        sync_logger.addHandler(handler)
+        self.addCleanup(sync_logger.removeHandler, handler)
+
+        results, errors = self._waiters_at_expiry(
+            TokenServer(ok("T1"), server_error()), 1
+        )
+
+        self.assertEqual(results, [])
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], ServiceException)
+
     def test_13_the_exchange_is_open_until_its_last_attempt(self):
         client = make_client(max_retry=1)
         server = TokenServer(
@@ -1552,3 +1570,32 @@ class TestTelemetryAndLogging(TokenLifecycleTestCase):
         self.assertEqual(crashes, [])
         self.counter_failed.assert_not_called()
         self.assertEqual(client._token_state.refresh_at, at(885))
+
+    def test_a_thread_that_cannot_start_leaves_no_orphan_exchange(self):
+        client, rest_client, server = self.primed()
+        client._clock.set(800)
+
+        with patch.object(threading.Thread, "start", side_effect=RuntimeError("x")):
+            with self.assertLogs("openfga_sdk.sync.oauth2", logging.WARNING):
+                token = client.get_access_token(rest_client)
+
+        self.assertEqual(token, "T1")
+        self.assertIsNone(client._exchange)
+        self.assertEqual(client._token_state.refresh_at, at(885))
+        self.counter_failed.assert_called_once()
+        self.assertEqual(server.calls, 0)
+
+        # Once the token expires a foreground call gets a new token
+        client._clock.set(971)
+        results, errors = [], []
+
+        def call():
+            try:
+                results.append(client.get_access_token(rest_client))
+            except BaseException as err:  # noqa: BLE001
+                errors.append(err)
+
+        thread = threading.Thread(target=call, daemon=True)
+        thread.start()
+        join_all([thread])
+        self.assertEqual((results, errors), (["T2"], []))
