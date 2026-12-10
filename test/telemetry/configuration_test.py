@@ -336,3 +336,24 @@ def test_telemetry_metrics_configuration_credentials_request_failed():
 
     metrics_config.clear()
     assert metrics_config.fga_client_credentials_request_failed is None
+
+
+def test_telemetry_metrics_configuration_positional_argument_order():
+    slots = [TelemetryMetricConfiguration() for _ in range(5)]
+    failed = TelemetryMetricConfiguration()
+
+    metrics_config = TelemetryMetricsConfiguration(*slots)
+
+    assert metrics_config.fga_client_credentials_request is slots[1]
+    assert metrics_config.fga_client_request_duration is slots[2]
+    assert metrics_config.fga_client_query_duration is slots[3]
+    assert metrics_config.fga_client_request is slots[4]
+    assert metrics_config.fga_client_credentials_request_failed is None
+
+    metrics_config = TelemetryMetricsConfiguration(
+        *slots, fga_client_credentials_request_failed=failed
+    )
+    assert metrics_config.fga_client_credentials_request_failed is failed
+
+    metrics_config = TelemetryMetricsConfiguration(*slots, failed)
+    assert metrics_config.fga_client_credentials_request_failed is failed
