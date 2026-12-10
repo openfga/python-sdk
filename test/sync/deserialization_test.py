@@ -46,7 +46,14 @@ def test_sync_response_correct_types_still_deserialize():
     assert objects.objects == ["doc:1"]
 
 
-def test_sync_error_body_mismatch_preserves_original_exception():
+@pytest.mark.parametrize(
+    "raw_body",
+    [
+        pytest.param(b"[]", id="json-not-matching-schema"),
+        pytest.param(b"<html>Bad Request</html>", id="non-json-body"),
+    ],
+)
+def test_sync_error_body_mismatch_preserves_original_exception(raw_body):
     """An error body outside the error schema must not hide the original error."""
     from unittest.mock import patch
 
@@ -55,7 +62,7 @@ def test_sync_error_body_mismatch_preserves_original_exception():
 
     def raise_mismatched_error(*args, **kwargs):
         error = ValidationException(status=400, reason="Bad Request")
-        error.body = b"[]"
+        error.body = raw_body
         raise error
 
     configuration = Configuration(api_url="http://example.com")
@@ -68,5 +75,5 @@ def test_sync_error_body_mismatch_preserves_original_exception():
             with pytest.raises(ValidationException) as exc_info:
                 api.list_stores()
 
-    assert exc_info.value.body == "[]"
+    assert exc_info.value.body == raw_body.decode("utf-8")
     assert exc_info.value.parsed_exception is None

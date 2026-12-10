@@ -322,9 +322,10 @@ class ApiClient:
                             json.loads(e.body), response_type
                         )
                         e.body = None
-                    except FgaValidationException:
-                        # An error body that does not fit the error schema must
-                        # not hide the original exception, its status and body
+                    except (FgaValidationException, json.JSONDecodeError):
+                        # An error body that is not valid JSON or does not fit
+                        # the error schema must not hide the original
+                        # exception, its status and body
                         pass
                 # Set operation name from telemetry attributes
                 if (
@@ -364,9 +365,10 @@ class ApiClient:
                             json.loads(e.body), response_type
                         )
                         e.body = None
-                    except FgaValidationException:
-                        # An error body that does not fit the error schema must
-                        # not hide the original exception, its status and body
+                    except (FgaValidationException, json.JSONDecodeError):
+                        # An error body that is not valid JSON or does not fit
+                        # the error schema must not hide the original
+                        # exception, its status and body
                         pass
 
                 _telemetry_attributes = TelemetryAttributes.fromResponse(
