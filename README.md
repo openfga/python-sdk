@@ -1030,7 +1030,7 @@ response = await fga_client.batch_check(ClientBatchCheckRequest(checks=checks), 
 The option is off by default.
 
 - Set `merge_equivalent_checks` to `False` or `None` to leave it off. Values other than `True`, `False`, or `None` fail validation.
-- Set an authorization model ID and use credentials that can read the model. A missing model or store, a model read that returns 401 or 403, or failure to obtain an access token fails the batch before sending any checks.
+- Set an authorization model ID and use credentials that can read the model. A missing model or store, a model read that returns 403 or still returns 401 after the single resend for a rejected token, or failure to obtain an access token fails the batch before sending any checks.
 - Reuse the client to avoid extra model reads. Each client caches up to 32 models, evicts the least recently used model when the cache is full, and reads an evicted model again when needed. Concurrent calls for the same uncached model share one read using the headers from the call that started it.
 - If a model read times out or returns an error such as 429 or 5xx, the SDK logs a warning and sends the checks unmerged. It skips retries for that read and tries again the next time it needs the model.
 - Provide unique correlation IDs that match `^[\w\d-]{1,36}$` (ASCII), or leave them unset and let the SDK generate them.
