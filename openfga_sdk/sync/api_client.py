@@ -317,10 +317,15 @@ class ApiClient:
                 e.body = e.body.decode("utf-8")
                 response_type = response_types_map.get(e.status, None)
                 if response_type is not None:
-                    e.parsed_exception = self.__deserialize(
-                        json.loads(e.body), response_type
-                    )
-                    e.body = None
+                    try:
+                        e.parsed_exception = self.__deserialize(
+                            json.loads(e.body), response_type
+                        )
+                        e.body = None
+                    except FgaValidationException:
+                        # An error body that does not fit the error schema must
+                        # not hide the original exception, its status and body
+                        pass
                 # Set operation name from telemetry attributes
                 if (
                     isinstance(e, ApiException)
@@ -354,10 +359,15 @@ class ApiClient:
                 e.body = e.body.decode("utf-8")
                 response_type = response_types_map.get(e.status, None)
                 if response_type is not None:
-                    e.parsed_exception = self.__deserialize(
-                        json.loads(e.body), response_type
-                    )
-                    e.body = None
+                    try:
+                        e.parsed_exception = self.__deserialize(
+                            json.loads(e.body), response_type
+                        )
+                        e.body = None
+                    except FgaValidationException:
+                        # An error body that does not fit the error schema must
+                        # not hide the original exception, its status and body
+                        pass
 
                 _telemetry_attributes = TelemetryAttributes.fromResponse(
                     response=e,
