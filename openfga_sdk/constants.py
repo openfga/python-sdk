@@ -87,7 +87,7 @@ TOKEN_REFRESH_DEFAULT_CUTOFF_IN_SEC: Final[int] = 60
 # Lowest accepted refresh ratio.
 TOKEN_REFRESH_MIN_RATIO: Final[float] = 0.5
 
-# Highest accepted refresh ratio; ratio plus jitter never passes this value.
+# Highest accepted refresh ratio, and ratio plus jitter never passes it.
 TOKEN_REFRESH_MAX_RATIO: Final[float] = 0.9
 
 # Highest accepted jitter ratio.
