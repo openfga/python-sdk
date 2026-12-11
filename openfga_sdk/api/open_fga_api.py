@@ -70,7 +70,11 @@ class OpenFgaApi:
         await self.close()
 
     async def close(self):
-        await self.api_client.close()
+        try:
+            if self._oauth2_client is not None:
+                await self._oauth2_client.close()
+        finally:
+            await self.api_client.close()
 
     async def _execute(
         self,

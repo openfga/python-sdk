@@ -1,36 +1,76 @@
-import json
+import logging
+import os
 import random
 import threading
 import time
+import weakref
 
+from collections.abc import Callable
+from concurrent.futures import Future
 from datetime import datetime, timedelta
 
-import urllib3
-
-from openfga_sdk._version import USER_AGENT
 from openfga_sdk.configuration import Configuration
-from openfga_sdk.constants import (
-    MAX_BACKOFF_TIME_IN_SEC,
-    TOKEN_EXPIRY_JITTER_IN_SEC,
-    TOKEN_EXPIRY_THRESHOLD_BUFFER_IN_SEC,
-)
-from openfga_sdk.credentials import Credentials
+from openfga_sdk.constants import MAX_BACKOFF_TIME_IN_SEC
+from openfga_sdk.credentials import Credentials, TokenRefreshConfiguration
 from openfga_sdk.exceptions import (
     AuthenticationError,
     RateLimitExceededError,
     ServiceException,
 )
-from openfga_sdk.oauth2_common import _TokenState, jitter
+from openfga_sdk.oauth2_common import (
+    _TokenState,
+    backed_off,
+    build_token_request,
+    deferred_until_expiry,
+    jitter,
+    new_token_state,
+    parse_token_response,
+    record_token_metric,
+    retry_inside_cutoff,
+    utc_now,
+    warn_background_failure,
+)
 from openfga_sdk.sync.rest import NETWORK_ERRORS
-from openfga_sdk.telemetry.attributes import TelemetryAttributes
 from openfga_sdk.telemetry.telemetry import Telemetry
+
+
+logger = logging.getLogger(__name__)
+
+# Every live client, so a forked child can be given fresh synchronization state
+_instances: "weakref.WeakSet[OAuth2Client]" = weakref.WeakSet()
+
+
+def _reset_after_fork() -> None:
+    """
+    In a forked child only the forking thread survives, so a lock held by another
+    thread would stay locked forever and an exchange recorded in the parent would
+    never finish. Keep the token, drop both.
+    """
+    for instance in list(_instances):
+        instance._lock = threading.Lock()
+        instance._exchange = None
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_after_fork)
 
 
 class OAuth2Client:
     def __init__(self, credentials: Credentials, configuration=None):
         self._credentials = credentials
+        self._refresh_config: TokenRefreshConfiguration = (
+            credentials.configuration.token_refresh_config
+            if credentials is not None
+            and credentials.configuration is not None
+            and credentials.configuration.token_refresh_config is not None
+            else TokenRefreshConfiguration()
+        )
+        self._refresh_config.validate()
         self._token_state: _TokenState | None = None
+        self._exchange: Future[str] | None = None
         self._lock = threading.Lock()
+        self._clock: Callable[[], datetime] = utc_now
+        self._random: Callable[[], float] = random.random
         self._telemetry = Telemetry()
 
         if configuration is None:
@@ -38,83 +78,29 @@ class OAuth2Client:
 
         self.configuration = configuration
 
-    def _token_valid(self):
+        _instances.add(self)
+
+    def _request_token(self, client) -> tuple[str, int]:
         """
-        Return whether token is valid (with proactive expiry buffer to avoid using near-expired tokens)
+        Perform OAuth2 and obtain a token and its lifetime in seconds. Nothing is
+        stored here.
         """
-        state = self._token_state  # atomic snapshot — either old or new, never torn
-        if state is None:
-            return False
-        remaining = (state.expiry_time - datetime.now()).total_seconds()
-        return remaining > state.expiry_buffer
+        token_url, post_params, headers = build_token_request(self._credentials)
 
-    def _obtain_token(self, client):
-        """
-        Perform OAuth2 and obtain token
-        """
-        configuration = self._credentials.configuration
-
-        token_url = self._credentials._parse_issuer(configuration.api_issuer)
-
-        post_params = {
-            "client_id": configuration.client_id,
-            "client_secret": configuration.client_secret,
-            "grant_type": "client_credentials",
-        }
-
-        if (
-            configuration.api_audience is not None
-            and configuration.api_audience.strip()
-        ):
-            post_params["audience"] = configuration.api_audience
-
-        # Add scope parameter if scopes are configured
-        if configuration.scopes is not None:
-            if isinstance(configuration.scopes, list):
-                scope_str = " ".join(
-                    s.strip() for s in configuration.scopes if s and s.strip()
-                )
-            else:
-                scope_str = (
-                    configuration.scopes.strip()
-                    if isinstance(configuration.scopes, str)
-                    else ""
-                )
-            if scope_str:
-                post_params["scope"] = scope_str
-
-        headers = urllib3.response.HTTPHeaderDict(
-            {
-                "Accept": "application/json",
-                "Content-Type": "application/x-www-form-urlencoded",
-                "User-Agent": USER_AGENT,
-            }
-        )
-
+        retry_params = self.configuration.retry_params
         max_retry = (
-            self.configuration.retry_params.max_retry
-            if (
-                self.configuration.retry_params is not None
-                and self.configuration.retry_params.max_retry is not None
-            )
+            retry_params.max_retry
+            if retry_params is not None and retry_params.max_retry is not None
             else 0
         )
-
         min_wait_in_ms = (
-            self.configuration.retry_params.min_wait_in_ms
-            if (
-                self.configuration.retry_params is not None
-                and self.configuration.retry_params.min_wait_in_ms is not None
-            )
+            retry_params.min_wait_in_ms
+            if retry_params is not None and retry_params.min_wait_in_ms is not None
             else 0
         )
-
         max_wait_in_sec = (
-            self.configuration.retry_params.max_wait_in_sec
-            if (
-                self.configuration.retry_params is not None
-                and self.configuration.retry_params.max_wait_in_sec is not None
-            )
+            retry_params.max_wait_in_sec
+            if retry_params is not None and retry_params.max_wait_in_sec is not None
             else MAX_BACKOFF_TIME_IN_SEC
         )
 
@@ -149,37 +135,155 @@ class OAuth2Client:
                     continue
 
             if 200 <= raw_response.status <= 299:
-                try:
-                    api_response = json.loads(raw_response.data)
-                except Exception:
-                    raise AuthenticationError(http_resp=raw_response)
+                return parse_token_response(raw_response)
 
-                if api_response.get("expires_in") and api_response.get("access_token"):
-                    self._token_state = _TokenState(
-                        access_token=api_response.get("access_token"),
-                        expiry_time=datetime.now()
-                        + timedelta(seconds=int(api_response.get("expires_in"))),
-                        expiry_buffer=(
-                            TOKEN_EXPIRY_THRESHOLD_BUFFER_IN_SEC
-                            + random.random() * TOKEN_EXPIRY_JITTER_IN_SEC
-                        ),
-                    )
-                    self._telemetry.metrics.credentialsRequest(
-                        attributes={
-                            TelemetryAttributes.fga_client_request_client_id: configuration.client_id
-                        },
-                        configuration=self.configuration.telemetry,
-                    )
-                    break
-
+            # Any other status that isn't retried (e.g. 400, 401, 403)
             raise AuthenticationError(http_resp=raw_response)
 
-    def get_authentication_header(self, client):
+        # Only for mypy: the loop always returns or raises on the last attempt
+        raise AssertionError(
+            "unreachable: the last attempt returns or raises"
+        )  # pragma: no cover
+
+    def get_access_token(self, client) -> str:
         """
-        If configured, return the header for authentication
+        Return a usable access token, starting a refresh or an exchange when due
         """
-        if not self._token_valid():
+        # No lock needed because _token_state is only ever replaced whole
+        t = self._token_state
+        if t is not None and self._clock() < t.refresh_at:
+            return t.access_token
+
+        # Set under the lock so only one thread runs the exchange, outside the lock
+        owner = False
+        with self._lock:
+            # Read again since another thread may have changed it after the check above
+            t = self._token_state
+            now = self._clock()
+            if t is not None and now < t.refresh_at:
+                return t.access_token
+            if t is not None and now < t.expires_at:
+                if t.is_retry and retry_inside_cutoff(t, now, self._refresh_config):
+                    self._token_state = deferred_until_expiry(t)
+                else:
+                    self._start_background_locked(client)
+                return t.access_token
+            # Kept locally because _exchange is cleared when the exchange ends
+            future = self._exchange
+            if future is None:
+                future = Future()
+                self._exchange = future
+                owner = True
+
+        if owner:
+            return self._run_exchange(future, client, background=False)
+        return future.result()
+
+    def discard_if_past_age_guard(self, access_token: str) -> bool:
+        """
+        Drop the stored token if it is the one that was rejected and is old enough.
+        Returns whether the caller may fetch a token and resend. A token that was
+        already replaced counts as dropped.
+        """
+        with self._lock:
+            t = self._token_state
+            if t is None or t.access_token != access_token:
+                return True
+            age = self._clock() - t.received_at
+            if timedelta(0) <= age < t.age_guard:
+                return False
+            self._token_state = None
+            return True
+
+    def _start_background_locked(self, client) -> None:
+        """
+        Start a refresh on a daemon thread unless one is running. Caller holds the lock.
+        """
+        if self._exchange is not None:
+            return
+        future: Future[str] = Future()
+        self._exchange = future
+        try:
+            threading.Thread(
+                target=self._run_exchange_in_background,
+                args=(future, client),
+                # Never delays exit and can't be cancelled, so there is no close()
+                daemon=True,
+                name="openfga-token-exchange",
+            ).start()
+        except RuntimeError as err:
+            # No other thread has seen the future, so just drop it and back off
+            self._exchange = None
+            previous_state, now = self._back_off_locked()
+            record_token_metric(
+                self._telemetry.metrics.credentialsRequestFailed,
+                self._credentials.configuration.client_id,
+                self.configuration.telemetry,
+            )
+            warn_background_failure(logger, err, previous_state, now)
+
+    def _run_exchange_in_background(self, future, client) -> None:
+        try:
+            self._run_exchange(future, client, background=True)
+        except BaseException:
+            # Already recorded on the future and logged; nothing may reach excepthook
+            pass
+
+    def _back_off_locked(self) -> tuple[_TokenState | None, datetime]:
+        """
+        Back off the stored token after a failed refresh. Caller holds the lock.
+        """
+        previous_state = self._token_state
+        now = self._clock()
+        state = backed_off(previous_state, now, self._refresh_config)
+        if state is not None:
+            self._token_state = state
+        return previous_state, now
+
+    def _retire_locked(self, future) -> None:
+        if self._exchange is future:
+            self._exchange = None
+
+    def _run_exchange(self, future, client, background: bool) -> str:
+        """
+        Run the token exchange on this thread and publish the outcome on `future`
+        """
+        client_id = self._credentials.configuration.client_id
+        try:
+            access_token, expires_in = self._request_token(client)
+            received_at = self._clock()
             with self._lock:
-                if not self._token_valid():
-                    self._obtain_token(client)
-        return {"Authorization": f"Bearer {self._token_state.access_token}"}
+                # May raise OverflowError: nothing has been stored or retired yet
+                self._token_state = new_token_state(
+                    access_token,
+                    expires_in,
+                    received_at,
+                    self._refresh_config,
+                    self._random,
+                )
+                self._retire_locked(future)
+        except BaseException as err:
+            try:
+                with self._lock:
+                    self._retire_locked(future)
+                    previous_state, now = self._back_off_locked()
+                # Report real errors only, not cancellation, Ctrl-C or exit
+                if isinstance(err, Exception):
+                    record_token_metric(
+                        self._telemetry.metrics.credentialsRequestFailed,
+                        client_id,
+                        self.configuration.telemetry,
+                    )
+                    if background:
+                        warn_background_failure(logger, err, previous_state, now)
+            finally:
+                future.set_exception(err)
+            raise
+
+        record_token_metric(
+            self._telemetry.metrics.credentialsRequest,
+            client_id,
+            self.configuration.telemetry,
+        )
+        future.set_result(access_token)
+        return access_token

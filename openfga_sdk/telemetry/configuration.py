@@ -684,6 +684,8 @@ class TelemetryMetricsConfiguration(TelemetryMetricsConfigurationProtocol):
         fga_client_request_duration: TelemetryMetricConfiguration | None = None,
         fga_client_query_duration: TelemetryMetricConfiguration | None = None,
         fga_client_request: TelemetryMetricConfiguration | None = None,
+        fga_client_credentials_request_failed: TelemetryMetricConfiguration
+        | None = None,
     ):
         """
         Initialize a new instance of the `TelemetryMetricsConfiguration` class.
@@ -693,6 +695,7 @@ class TelemetryMetricsConfiguration(TelemetryMetricsConfigurationProtocol):
         :param fga_client_request_duration: The `fga-client.query.duration` histogram tracks how long requests take to complete from the client's perspective.
         :param fga_client_query_duration: The `fga-client.request.duration` histogram tracks how long requests take to process from the server's perspective.
         :param fga_client_request: The `fga-client.request` counter collects the number of requests made to the FGA server.
+        :param fga_client_credentials_request_failed: The `fga-client.credentials.request.failed` counter collects the number of token requests using ClientCredentials that failed after all retries.
         """
 
         # Instantiate with default state, and apply the incoming configuration, if one was provided
@@ -701,6 +704,11 @@ class TelemetryMetricsConfiguration(TelemetryMetricsConfigurationProtocol):
         if fga_client_credentials_request is not None:
             self._state[TelemetryCounters.fga_client_credentials_request] = (
                 fga_client_credentials_request
+            )
+
+        if fga_client_credentials_request_failed is not None:
+            self._state[TelemetryCounters.fga_client_credentials_request_failed] = (
+                fga_client_credentials_request_failed
             )
 
         if fga_client_request_duration is not None:
@@ -772,6 +780,35 @@ class TelemetryMetricsConfiguration(TelemetryMetricsConfigurationProtocol):
         self._state[TelemetryCounters.fga_client_credentials_request] = value
 
     @property
+    def fga_client_credentials_request_failed(
+        self,
+    ) -> TelemetryMetricConfiguration | None:
+        """
+        Get the configuration for the `fga-client.credentials.request.failed` counter.
+
+        :return: The configuration for the `fga-client.credentials.request.failed` counter.
+        """
+        state = self._state[TelemetryCounters.fga_client_credentials_request_failed]
+
+        if isinstance(state, TelemetryMetricConfiguration):
+            return state
+
+        return None
+
+    @fga_client_credentials_request_failed.setter
+    def fga_client_credentials_request_failed(
+        self, value: TelemetryMetricConfiguration | None
+    ):
+        """
+        Set the configuration for the `fga-client.credentials.request.failed` counter.
+
+        :param value: The configuration for the `fga-client.credentials.request.failed` counter.
+        """
+
+        self._valid = None  # Reset the validation state
+        self._state[TelemetryCounters.fga_client_credentials_request_failed] = value
+
+    @property
     def fga_client_request_duration(self) -> TelemetryMetricConfiguration | None:
         """
         Get the configuration for the `fga-client.query.duration` histogram.
@@ -828,6 +865,7 @@ class TelemetryMetricsConfiguration(TelemetryMetricsConfigurationProtocol):
         self._state = {
             TelemetryCounters.fga_client_request: None,
             TelemetryCounters.fga_client_credentials_request: None,
+            TelemetryCounters.fga_client_credentials_request_failed: None,
             TelemetryHistograms.fga_client_request_duration: None,
             TelemetryHistograms.fga_client_query_duration: None,
             TelemetryCounters.fga_client_batch_check_checks_requested: None,
@@ -994,6 +1032,7 @@ class TelemetryMetricsConfiguration(TelemetryMetricsConfigurationProtocol):
         """
         return {
             TelemetryCounters.fga_client_credentials_request: TelemetryMetricConfiguration.getSdkDefaults(),
+            TelemetryCounters.fga_client_credentials_request_failed: TelemetryMetricConfiguration.getSdkDefaults(),
             TelemetryHistograms.fga_client_query_duration: TelemetryMetricConfiguration.getSdkDefaults(),
             TelemetryHistograms.fga_client_request_duration: TelemetryMetricConfiguration.getSdkDefaults(),
             TelemetryCounters.fga_client_batch_check_checks_requested: TelemetryMetricConfiguration.getSdkDefaults(),

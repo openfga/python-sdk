@@ -19,6 +19,7 @@ FGA_REQUEST_ID = "fga-request-id"
 FGA_QUERY_DURATION_MS = "fga-query-duration-ms"
 OPENFGA_AUTHORIZATION_MODEL_ID = "openfga_authorization_model_id"
 RETRY_AFTER = RETRY_AFTER_HEADER_NAME.lower()
+WWW_AUTHENTICATE = "www-authenticate"
 RESPONSE_HEADERS_TO_KEEP = [
     X_RATELIMIT_LIMIT,
     X_RATELIMIT_REMAINING,
@@ -27,6 +28,7 @@ RESPONSE_HEADERS_TO_KEEP = [
     FGA_QUERY_DURATION_MS,
     OPENFGA_AUTHORIZATION_MODEL_ID,
     RETRY_AFTER,
+    WWW_AUTHENTICATE,
 ]
 
 
@@ -142,6 +144,8 @@ class ApiException(OpenApiException):
             self.header = dict()
 
         self.operation_name = operation_name
+        # Set by the API client when a 401 says the access token itself was rejected.
+        self._token_rejected: bool = False
 
     def __str__(self):
         """

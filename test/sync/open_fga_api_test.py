@@ -13,11 +13,14 @@ from openfga_sdk.configuration import Configuration
 from openfga_sdk.credentials import CredentialConfiguration, Credentials
 from openfga_sdk.exceptions import (
     FGA_REQUEST_ID,
+    ApiException,
     ApiValueError,
     FgaValidationException,
+    ForbiddenException,
     NotFoundException,
     RateLimitExceededError,
     ServiceException,
+    UnauthorizedException,
     ValidationException,
 )
 from openfga_sdk.models.assertion import Assertion
@@ -1754,6 +1757,163 @@ class TestOpenFgaApiSync(IsolatedAsyncioTestCase):
                 "Internal Server Error",
             )
             mock_request.assert_called()
+            self.assertEqual(mock_request.call_count, 1)
+
+    @patch.object(rest.RESTClientObject, "request")
+    def test_500_error_with_empty_body(self, mock_request):
+        """
+        An empty 500 body raises ServiceException, not JSONDecodeError
+        """
+        mock_request.side_effect = ServiceException(
+            http_resp=http_mock_response("", 500)
+        )
+
+        configuration = self.configuration
+        configuration.store_id = store_id
+        configuration.retry_params.max_retry = 0
+
+        with ApiClient(configuration) as api_client:
+            api_instance = open_fga_api.OpenFgaApi(api_client)
+            body = CheckRequest(
+                tuple_key=TupleKey(
+                    object="document:2021-budget",
+                    relation="reader",
+                    user="user:81684243-9356-4421-8fbf-a4f8d36aa31b",
+                ),
+            )
+            with self.assertRaises(ServiceException) as api_exception:
+                api_instance.check(
+                    body=body,
+                )
+            self.assertIsNone(api_exception.exception.parsed_exception)
+            mock_request.assert_called()
+            self.assertEqual(mock_request.call_count, 1)
+
+    @patch.object(rest.RESTClientObject, "request")
+    def test_error_with_empty_body_raises_the_matching_exception(self, mock_request):
+        """
+        An empty error body raises the matching exception, not JSONDecodeError
+        """
+        configuration = self.configuration
+        configuration.store_id = store_id
+        configuration.retry_params.max_retry = 0
+
+        for status, cls in (
+            (400, ValidationException),
+            (401, UnauthorizedException),
+            (403, ForbiddenException),
+            (404, NotFoundException),
+            (409, ApiException),
+            (422, ApiException),
+        ):
+            with self.subTest(status=status):
+                mock_request.reset_mock()
+                mock_request.side_effect = cls(http_resp=http_mock_response("", status))
+
+                with ApiClient(configuration) as api_client:
+                    api_instance = open_fga_api.OpenFgaApi(api_client)
+                    body = CheckRequest(
+                        tuple_key=TupleKey(
+                            object="document:2021-budget",
+                            relation="reader",
+                            user="user:81684243-9356-4421-8fbf-a4f8d36aa31b",
+                        ),
+                    )
+                    with self.assertRaises(cls) as api_exception:
+                        api_instance.check(body=body)
+                    self.assertIsNone(api_exception.exception.parsed_exception)
+                    self.assertEqual(api_exception.exception.status, status)
+                    self.assertEqual(mock_request.call_count, 1)
+
+    @patch.object(rest.RESTClientObject, "request")
+    def test_error_without_a_response_raises_the_matching_exception(self, mock_request):
+        """
+        An error with no response (so no body) raises the matching exception
+        """
+        configuration = self.configuration
+        configuration.store_id = store_id
+        configuration.retry_params.max_retry = 0
+
+        for cls, status, reason in (
+            (UnauthorizedException, 401, "Unauthorized"),
+            (ServiceException, 500, "Internal Server Error"),
+        ):
+            with self.subTest(status=status):
+                mock_request.side_effect = cls(status=status, reason=reason)
+
+                with ApiClient(configuration) as api_client:
+                    api_instance = open_fga_api.OpenFgaApi(api_client)
+                    body = CheckRequest(
+                        tuple_key=TupleKey(
+                            object="document:2021-budget",
+                            relation="reader",
+                            user="user:81684243-9356-4421-8fbf-a4f8d36aa31b",
+                        ),
+                    )
+                    with self.assertRaises(cls) as api_exception:
+                        api_instance.check(body=body)
+                    self.assertIsNone(api_exception.exception.parsed_exception)
+
+    @patch("time.sleep")
+    @patch.object(rest.RESTClientObject, "request")
+    def test_500_error_with_empty_body_after_retries(self, mock_request, mock_sleep):
+        """
+        An empty 500 body still raises ServiceException once retries are exhausted
+        """
+        mock_request.side_effect = [
+            ServiceException(http_resp=http_mock_response("", 500)),
+            ServiceException(http_resp=http_mock_response("", 500)),
+            ServiceException(http_resp=http_mock_response("", 500)),
+        ]
+
+        configuration = self.configuration
+        configuration.store_id = store_id
+        configuration.retry_params.max_retry = 2
+
+        with ApiClient(configuration) as api_client:
+            api_instance = open_fga_api.OpenFgaApi(api_client)
+            body = CheckRequest(
+                tuple_key=TupleKey(
+                    object="document:2021-budget",
+                    relation="reader",
+                    user="user:81684243-9356-4421-8fbf-a4f8d36aa31b",
+                ),
+            )
+            with self.assertRaises(ServiceException) as api_exception:
+                api_instance.check(body=body)
+            self.assertIsNone(api_exception.exception.parsed_exception)
+            self.assertEqual(mock_request.call_count, 3)
+
+    @patch.object(rest.RESTClientObject, "request")
+    def test_401_with_empty_body_and_bearer_challenge_without_oauth_is_not_resent(
+        self, mock_request
+    ):
+        """
+        Without OAuth2 credentials there is no token to replace, so the 401 is raised
+        """
+        mock_request.side_effect = UnauthorizedException(
+            http_resp=http_mock_response(
+                "", 401, headers={"WWW-Authenticate": 'Bearer error="invalid_token"'}
+            )
+        )
+
+        configuration = self.configuration
+        configuration.store_id = store_id
+        configuration.retry_params.max_retry = 0
+
+        with ApiClient(configuration) as api_client:
+            api_instance = open_fga_api.OpenFgaApi(api_client)
+            body = CheckRequest(
+                tuple_key=TupleKey(
+                    object="document:2021-budget",
+                    relation="reader",
+                    user="user:81684243-9356-4421-8fbf-a4f8d36aa31b",
+                ),
+            )
+            with self.assertRaises(UnauthorizedException) as api_exception:
+                api_instance.check(body=body)
+            self.assertTrue(api_exception.exception._token_rejected)
+            self.assertIsNone(api_exception.exception.parsed_exception)
             self.assertEqual(mock_request.call_count, 1)
 
     @patch("time.sleep")

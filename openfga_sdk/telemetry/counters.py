@@ -13,6 +13,11 @@ class TelemetryCounters:
         description="Total number of new token requests initiated using the Client Credentials flow.",
     )
 
+    fga_client_credentials_request_failed: TelemetryCounter = TelemetryCounter(
+        name="fga-client.credentials.request.failed",
+        description="Total number of token requests using the Client Credentials flow that failed after all retries.",
+    )
+
     fga_client_request: TelemetryCounter = TelemetryCounter(
         name="fga-client.request",
         description="Total number of requests made to the FGA server.",
@@ -40,6 +45,7 @@ class TelemetryCounters:
 
     _counters: list[TelemetryCounter] = [
         fga_client_credentials_request,
+        fga_client_credentials_request_failed,
         fga_client_request,
         fga_client_batch_check_checks_requested,
         fga_client_batch_check_checks_sent,

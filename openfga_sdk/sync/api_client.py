@@ -1,5 +1,6 @@
 import atexit
 import datetime
+import itertools
 import json
 import math
 import random
@@ -7,6 +8,7 @@ import re
 import time
 import urllib
 
+from collections.abc import Iterator
 from email.utils import parsedate_to_datetime
 from multiprocessing.pool import ThreadPool
 
@@ -27,7 +29,9 @@ from openfga_sdk.exceptions import (
     FgaValidationException,
     RateLimitExceededError,
     ServiceException,
+    UnauthorizedException,
 )
+from openfga_sdk.oauth2_common import is_token_rejected
 from openfga_sdk.sync import oauth2, rest
 from openfga_sdk.telemetry import Telemetry
 from openfga_sdk.telemetry.attributes import TelemetryAttribute, TelemetryAttributes
@@ -204,12 +208,22 @@ class ApiClient:
             post_params = self.parameters_to_tuples(post_params, collection_formats)
 
         # auth setting
-        self.update_params_for_auth(
+        oauth2_client = _oauth2_client
+        credentials = self.configuration.credentials
+        # With client credentials, create the OAuth2 client here when none was
+        # passed in, so the 401 recovery below can discard and refetch the token
+        if (
+            oauth2_client is None
+            and credentials is not None
+            and credentials.method == "client_credentials"
+        ):
+            oauth2_client = oauth2.OAuth2Client(credentials, self.configuration)
+        access_token = self.update_params_for_auth(
             header_params,
             query_params,
             auth_settings,
             request_auth=_request_auth,
-            oauth2_client=_oauth2_client,
+            oauth2_client=oauth2_client,
         )
 
         # body
@@ -274,8 +288,104 @@ class ApiClient:
             attributes=_telemetry_attributes,
         )
 
+        attempts = itertools.count()
+        try:
+            return self._send_with_retries(
+                method,
+                url,
+                query_params,
+                header_params,
+                post_params,
+                body,
+                response_types_map,
+                _return_http_data_only,
+                _preload_content,
+                _request_timeout,
+                _streaming,
+                _telemetry_attributes,
+                start,
+                max_retry,
+                min_wait_in_ms,
+                max_wait_in_sec,
+                attempts,
+            )
+        # Raised only for a 401 from the OpenFGA API; a 401 from the token
+        # endpoint raises AuthenticationError instead
+        except UnauthorizedException as first_attempt:
+            if (
+                # No OAuth token from the SDK was sent
+                access_token is None
+                # Streamed calls are never resent
+                or _streaming
+                # The 401 doesn't say the token itself was rejected
+                or not first_attempt._token_rejected
+                # Drops the token unless it is too new to be the cause
+                or not oauth2_client.discard_if_past_age_guard(access_token)
+            ):
+                raise
+            access_token = oauth2_client.get_access_token(self.rest_client)
+            header_params["Authorization"] = f"Bearer {access_token}"
+            try:
+                return self._send_with_retries(
+                    method,
+                    url,
+                    query_params,
+                    header_params,
+                    post_params,
+                    body,
+                    response_types_map,
+                    _return_http_data_only,
+                    _preload_content,
+                    _request_timeout,
+                    _streaming,
+                    _telemetry_attributes,
+                    start,
+                    max_retry,
+                    min_wait_in_ms,
+                    max_wait_in_sec,
+                    attempts,
+                )
+            except UnauthorizedException as second_attempt:
+                if second_attempt._token_rejected:
+                    oauth2_client.discard_if_past_age_guard(access_token)
+                raise
+
+    def _send_with_retries(
+        self,
+        method,
+        url,
+        query_params,
+        header_params,
+        post_params,
+        body,
+        response_types_map,
+        _return_http_data_only,
+        _preload_content,
+        _request_timeout,
+        _streaming,
+        _telemetry_attributes,
+        start,
+        max_retry,
+        min_wait_in_ms,
+        max_wait_in_sec,
+        attempts: Iterator[int],
+    ):
+        # The resend count comes from attempts, a counter shared across the
+        # first send and the resend, so it keeps counting.
         for retry in range(max_retry + 1):
-            _telemetry_attributes[TelemetryAttributes.http_request_resend_count] = retry
+            resend_count = next(attempts)
+            # Drop what an earlier attempt took from its response, so an attempt
+            # that gets no response doesn't report the previous one's.
+            for stale in (
+                TelemetryAttributes.http_response_status_code,
+                TelemetryAttributes.http_client_request_duration,
+                TelemetryAttributes.http_server_request_duration,
+                TelemetryAttributes.fga_client_response_model_id,
+            ):
+                _telemetry_attributes.pop(stale, None)
+            _telemetry_attributes[TelemetryAttributes.http_request_resend_count] = (
+                resend_count
+            )
 
             try:
                 # perform request and return response
@@ -317,7 +427,10 @@ class ApiClient:
                 if isinstance(e.body, (bytes, bytearray)):
                     e.body = bytes(e.body).decode("utf-8", errors="replace")
                 response_type = response_types_map.get(e.status, None)
-                if response_type is not None:
+                # Error responses can have no body, e.g. a 500 from a proxy in front of
+                # OpenFGA. Parsing "" would raise JSONDecodeError and
+                # hide the API error.
+                if response_type is not None and e.body:
                     e.parsed_exception = self.__deserialize(
                         json.loads(e.body), response_type
                     )
@@ -352,10 +465,14 @@ class ApiClient:
                 time.sleep(min(random_time(retry, min_wait_in_ms), max_wait_in_sec))
                 continue
             except ApiException as e:
+                e._token_rejected = is_token_rejected(e.status, e.body, e.header)
                 if isinstance(e.body, (bytes, bytearray)):
                     e.body = bytes(e.body).decode("utf-8", errors="replace")
                 response_type = response_types_map.get(e.status, None)
-                if response_type is not None:
+                # Error responses can have no body, e.g. a 401 from a gateway with only
+                # a WWW-Authenticate header. Parsing "" would raise JSONDecodeError and
+                # hide the API error.
+                if response_type is not None and e.body:
                     e.parsed_exception = self.__deserialize(
                         json.loads(e.body), response_type
                     )
@@ -806,7 +923,9 @@ class ApiClient:
         :param request_auth: if set, the provided settings will
                              override the token in the configuration.
         :param oauth2_client: if set, will be used for credential exchange.
+        :return: the client credentials access token sent with the request, or None.
         """
+        access_token = None
         credentials = self.configuration.credentials
         if credentials is not None:
             if credentials.method == "none":
@@ -816,25 +935,30 @@ class ApiClient:
                     f"Bearer {credentials.configuration.api_token}"
                 )
             if credentials.method == "client_credentials":
+                # Fallback for direct callers of this public method;
+                # __call_api always passes a client
                 if oauth2_client is None:
                     oauth2_client = oauth2.OAuth2Client(credentials, self.configuration)
-                oauth2_headers = oauth2_client.get_authentication_header(
-                    self.rest_client
-                )
-                for key, value in oauth2_headers.items():
-                    headers[key] = value
+                access_token = oauth2_client.get_access_token(self.rest_client)
+                headers["Authorization"] = f"Bearer {access_token}"
 
-        if not auth_settings:
-            return
+        if auth_settings:
+            if request_auth:
+                self._apply_auth_params(headers, queries, request_auth)
+            else:
+                for auth in auth_settings:
+                    auth_setting = self.configuration.auth_settings().get(auth)
+                    if auth_setting:
+                        self._apply_auth_params(headers, queries, auth_setting)
 
-        if request_auth:
-            self._apply_auth_params(headers, queries, request_auth)
-            return
-
-        for auth in auth_settings:
-            auth_setting = self.configuration.auth_settings().get(auth)
-            if auth_setting:
-                self._apply_auth_params(headers, queries, auth_setting)
+        # Only report the access token if it is the one being sent, so a 401
+        # for an overridden Authorization header doesn't discard it.
+        if access_token is not None and any(
+            key.lower() == "authorization" and value != f"Bearer {access_token}"
+            for key, value in headers.items()
+        ):
+            return None
+        return access_token
 
     def _apply_auth_params(self, headers, queries, auth_setting):
         """Updates the request parameters based on a single auth_setting

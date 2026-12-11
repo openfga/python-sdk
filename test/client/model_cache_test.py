@@ -3,9 +3,13 @@ import sys
 
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase, TestCase, skipIf
+from unittest.mock import AsyncMock, Mock
 
-from openfga_sdk.client._model_cache import ModelCache
-from openfga_sdk.client._model_cache_base import model_read_fails_call
+from openfga_sdk.client._model_cache import ModelCache, _TokenRequests
+from openfga_sdk.client._model_cache_base import (
+    TokenRequestError,
+    model_read_fails_call,
+)
 from openfga_sdk.exceptions import (
     ForbiddenException,
     NotFoundException,
@@ -27,6 +31,50 @@ def cache_reading(read, **kwargs):
     cache = ModelCache(**kwargs)
     cache._read = lambda api, store_id, model_id, options: read(store_id, model_id)
     return cache
+
+
+class TestTokenRequests(IsolatedAsyncioTestCase):
+    async def test_get_access_token_returns_the_wrapped_token(self):
+        oauth2_client = Mock(get_access_token=AsyncMock(return_value="T1"))
+        rest_client = object()
+
+        token = await _TokenRequests(oauth2_client).get_access_token(rest_client)
+
+        self.assertEqual(token, "T1")
+        oauth2_client.get_access_token.assert_awaited_once_with(rest_client)
+
+    async def test_an_exception_becomes_a_token_request_error(self):
+        original = ValueError("no token")
+        oauth2_client = Mock(get_access_token=AsyncMock(side_effect=original))
+
+        with self.assertRaises(TokenRequestError) as raised:
+            await _TokenRequests(oauth2_client).get_access_token(object())
+
+        self.assertIs(raised.exception.error, original)
+        self.assertIs(raised.exception.__cause__, original)
+
+    async def test_a_cancellation_is_not_wrapped(self):
+        cancelled = asyncio.CancelledError()
+        oauth2_client = Mock(get_access_token=AsyncMock(side_effect=cancelled))
+
+        with self.assertRaises(asyncio.CancelledError) as raised:
+            await _TokenRequests(oauth2_client).get_access_token(object())
+
+        self.assertIs(raised.exception, cancelled)
+
+    async def test_discard_if_past_age_guard_forwards_to_the_wrapped_client(self):
+        for result in (True, False):
+            with self.subTest(result=result):
+                oauth2_client = Mock(
+                    discard_if_past_age_guard=Mock(return_value=result)
+                )
+
+                discarded = _TokenRequests(oauth2_client).discard_if_past_age_guard(
+                    "T1"
+                )
+
+                self.assertIs(discarded, result)
+                oauth2_client.discard_if_past_age_guard.assert_called_once_with("T1")
 
 
 class TestAsyncModelCache(IsolatedAsyncioTestCase):

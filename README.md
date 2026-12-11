@@ -205,6 +205,43 @@ async def main():
 
 > **Note:** `api_issuer` accepts either a hostname (e.g., `issuer.fga.example`, which defaults to `https://<hostname>/oauth/token`) or a full token endpoint URL (e.g., `https://oauth.fga.example/token`). Use the full URL when your OAuth2 provider uses a non-standard token endpoint path.
 
+##### Token Refresh
+
+The SDK refreshes the token in the background before it expires, so API calls don't wait for a new token while the stored token is still valid. The first call and a call after expiry still wait for a token request. Idle clients make no requests, and concurrent calls share one.
+
+```python
+from openfga_sdk.credentials import Credentials, CredentialConfiguration, TokenRefreshConfiguration
+
+credentials = Credentials(
+    method='client_credentials',
+    configuration=CredentialConfiguration(
+        api_issuer=FGA_API_TOKEN_ISSUER,
+        api_audience=FGA_API_AUDIENCE,
+        client_id=FGA_CLIENT_ID,
+        client_secret=FGA_CLIENT_SECRET,
+        token_refresh_config=TokenRefreshConfiguration(
+            # Fraction of the token's lifetime after which the background refresh starts
+            # optional, 0.5 to 0.9, default 0.8
+            ratio=0.5,
+            # Upper bound of the random fraction added to `ratio`
+            # optional, 0 to 0.4, default 0.1
+            jitter_ratio=0.05,
+            # Seconds before expiry in which no further background
+            # refresh retry is scheduled
+            # optional, integer >= 0, default 60 (0 disables the cutoff)
+            cutoff_in_sec=30
+        ),
+    )
+)
+```
+
+- All settings are optional and apply to both the sync and async clients. If you don't set the value for a setting manually, it automatically takes the default value. Invalid values raise `FgaValidationException` when the configuration is built or the client is created.
+- Sum of `ratio` plus jitter is capped at 0.9. 
+- If a refresh fails, the SDK keeps using the current token until it expires and retries after half of the remaining time. No new background attempt starts in the last `cutoff_in_sec` seconds. A failed refresh logs a warning on the `openfga_sdk` logger and is counted by the `fga-client.credentials.request.failed` metric.
+- If the server answers `401` and says a `client_credentials` token was rejected (error code `invalid_claims` or `auth_failed_invalid_*`, or a `WWW-Authenticate: Bearer error="invalid_token"` header), the SDK fetches a new token and resends the request once. This skips the `api_token` credentials method, your own `Authorization` header, streamed calls, tokens received in the last 30 seconds or so, and any other error response, including a `401` that doesn't say the token was rejected. The resend doesn't count against `max_retry`.
+
+> **Note:** With the defaults, a token of about 10.5 minutes (630 seconds) or less gets only one background refresh attempt, and a token longer than about 20.5 minutes (1,230 seconds) has room for a second. To give a short-lived token room for a retry, lower `ratio` or `cutoff_in_sec`. For a 5-minute token, `ratio=0.5` together with `cutoff_in_sec=30` gives every token a retry.
+
 #### OAuth2 Client Credentials (Standard OAuth2)
 
 For OAuth2 providers that use `scope` instead of `audience`:
@@ -989,7 +1026,7 @@ response = await fga_client.batch_check(ClientBatchCheckRequest(checks=checks), 
 The option is off by default.
 
 - Set `merge_equivalent_checks` to `False` or `None` to leave it off. Values other than `True`, `False`, or `None` fail validation.
-- Set an authorization model ID and use credentials that can read the model. A missing model or store, a model read that returns 401 or 403, or failure to obtain an access token fails the batch before sending any checks.
+- Set an authorization model ID and use credentials that can read the model. A missing model or store, a model read that returns 403 or still returns 401 after the single resend for a rejected token, or failure to obtain an access token fails the batch before sending any checks.
 - Reuse the client to avoid extra model reads. Each client caches up to 32 models, evicts the least recently used model when the cache is full, and reads an evicted model again when needed. Concurrent calls for the same uncached model share one read using the headers from the call that started it.
 - If a model read times out or returns an error such as 429 or 5xx, the SDK logs a warning and sends the checks unmerged. It skips retries for that read and tries again the next time it needs the model.
 - Provide unique correlation IDs that match `^[\w\d-]{1,36}$` (ASCII), or leave them unset and let the SDK generate them.
