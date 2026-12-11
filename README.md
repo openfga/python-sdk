@@ -220,7 +220,7 @@ credentials = Credentials(
         client_id=FGA_CLIENT_ID,
         client_secret=FGA_CLIENT_SECRET,
         token_refresh_config=TokenRefreshConfiguration(
-            # Fraction of the usable lifetime after which the background refresh starts
+            # Fraction of the token's lifetime after which the background refresh starts
             # optional, 0.5 to 0.9, default 0.8
             ratio=0.5,
             # Upper bound of the random fraction added to `ratio`
@@ -238,7 +238,7 @@ credentials = Credentials(
 - All settings are optional and apply to both the sync and async clients. If you don't set the value for a setting manually, it automatically takes the default value. Invalid values raise `FgaValidationException` when the configuration is built or the client is created.
 - Sum of `ratio` plus jitter is capped at 0.9. 
 - If a refresh fails, the SDK keeps using the current token until it expires and retries after half of the remaining time. No new background attempt starts in the last `cutoff_in_sec` seconds. A failed refresh logs a warning on the `openfga_sdk` logger and is counted by the `fga-client.credentials.request.failed` metric.
-- If the server answers `401` and says a `client_credentials` token was rejected (error code `invalid_claims` or `auth_failed_invalid_*`, or a `WWW-Authenticate: Bearer error="invalid_token"` header), the SDK fetches a new token and resends the request once. This skips `api_token`, your own `Authorization` header, streamed calls, `403`, other `401` responses and tokens younger than `min(30 s, usable lifetime / 2)`. The resend doesn't count against `max_retry`.
+- If the server answers `401` and says a `client_credentials` token was rejected (error code `invalid_claims` or `auth_failed_invalid_*`, or a `WWW-Authenticate: Bearer error="invalid_token"` header), the SDK fetches a new token and resends the request once. This skips `api_token`, your own `Authorization` header, streamed calls, `403`, other `401` responses and tokens received in the last 30 seconds or so. The resend doesn't count against `max_retry`.
 
 > **Note:** With the defaults, a token of about 10.5 minutes (630 seconds) or less gets only one background refresh attempt, and a token longer than about 20.5 minutes (1,230 seconds) has room for a second. To give a short-lived token room for a retry, lower `ratio` or `cutoff_in_sec`. For a 5-minute token, `ratio=0.5` together with `cutoff_in_sec=30` gives every token a retry.
 
