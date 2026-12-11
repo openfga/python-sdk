@@ -207,11 +207,7 @@ async def main():
 
 ##### Token Refresh
 
-The SDK refreshes the access token in the background, so calls made while a usable token remains don't wait for a new one. The first call, and a call made after the token has expired, wait for a token request. A refresh starts after a fraction (`ratio`) of the token's usable lifetime, plus a random extra fraction of up to `jitter_ratio`, so that many clients don't refresh at the same moment. The usable lifetime is `expires_in` minus a buffer of `min(30 s, expires_in / 2)`. Idle clients make no token requests.
-
-If a refresh fails, the SDK keeps using the current token until it expires and retries after half of the remaining time. It doesn't schedule another background attempt in the last `cutoff_in_sec` seconds. Retries inside a token request that is already under way (see `max_retry`) aren't affected. Concurrent calls share one token request.
-
-You can tune this with `TokenRefreshConfiguration`. All settings are optional, and the same options apply to the sync and async clients.
+The SDK refreshes the token in the background before it expires, so API calls don't wait for a new token while the stored token is still valid. The first call and a call after expiry still wait for a token request. Idle clients make no requests, and concurrent calls share one.
 
 ```python
 from openfga_sdk.credentials import Credentials, CredentialConfiguration, TokenRefreshConfiguration
@@ -224,27 +220,29 @@ credentials = Credentials(
         client_id=FGA_CLIENT_ID,
         client_secret=FGA_CLIENT_SECRET,
         token_refresh_config=TokenRefreshConfiguration(
-            ratio=0.5,  # optional, 0.5 to 0.9, default 0.8
-            jitter_ratio=0.05,  # optional, 0 to 0.4, default 0.1
-            cutoff_in_sec=30,  # optional, integer >= 0, default 60 (0 disables the cutoff)
+            # Fraction of the usable lifetime after which the background refresh starts
+            # optional, 0.5 to 0.9, default 0.8
+            ratio=0.5,
+            # Upper bound of the random fraction added to `ratio`
+            # optional, 0 to 0.4, default 0.1
+            jitter_ratio=0.05,
+            # Seconds before expiry in which no further background
+            # refresh retry is scheduled
+            # optional, integer >= 0, default 60 (0 disables the cutoff)
+            cutoff_in_sec=30
         ),
     )
 )
 ```
 
-| Setting         | Range        | Default | Description                                                                                                      |
-| --------------- | ------------ | ------- | ---------------------------------------------------------------------------------------------------------------- |
-| `ratio`         | 0.5 to 0.9   | 0.8     | Fraction of the usable lifetime after which the background refresh starts                                        |
-| `jitter_ratio`  | 0 to 0.4     | 0.1     | Upper bound of the random fraction added to `ratio`. `ratio` plus jitter is capped at 0.9                        |
-| `cutoff_in_sec` | integer >= 0 | 60      | Seconds before expiry in which no further background refresh is scheduled after a failure. 0 disables the cutoff |
+- All settings are optional and apply to both the sync and async clients. If you don't set the value for a setting manually, it automatically takes the default value. Invalid values raise `FgaValidationException` when the configuration is built or the client is created.
+- Sum of `ratio` plus jitter is capped at 0.9. 
+- If a refresh fails, the SDK keeps using the current token until it expires and retries after half of the remaining time. No new background attempt starts in the last `cutoff_in_sec` seconds. A failed refresh logs a warning on the `openfga_sdk` logger and is counted by the `fga-client.credentials.request.failed` metric.
+- If the server answers `401` and says a `client_credentials` token was rejected (error code `invalid_claims` or `auth_failed_invalid_*`, or a `WWW-Authenticate: Bearer error="invalid_token"` header), the SDK fetches a new token and resends the request once. This skips `api_token`, your own `Authorization` header, streamed calls, `403`, other `401` responses and tokens younger than `min(30 s, usable lifetime / 2)`. The resend doesn't count against `max_retry`.
 
-Invalid values raise `FgaValidationException` when the configuration object is built or the client is created.
+> **Note:** With the defaults, a token of about 10.5 minutes (630 seconds) or less gets only one background refresh attempt, and a token longer than about 20.5 minutes (1,230 seconds) has room for a second. To give a short-lived token room for a retry, lower `ratio` or `cutoff_in_sec`. For a 5-minute token, `ratio=0.5` together with `cutoff_in_sec=30` gives every token a retry.
 
-> **Note:** With the defaults, tokens of about 10.5 minutes (630 seconds) or less get only one background refresh attempt. To give short-lived tokens room for a retry, lower `ratio` (for example `0.5`) and `cutoff_in_sec` (for example `30`).
-
-When the request uses a token the SDK got through `client_credentials` (not `api_token` or an `Authorization` header you set yourself), and the server answers `401` and says the token was rejected (OpenFGA error codes `invalid_claims` or `auth_failed_invalid_*`, or a `WWW-Authenticate: Bearer error="invalid_token"` header), the SDK discards the token, fetches a new one and resends the request once. It doesn't do this when the token was received within the last `min(30 s, usable lifetime / 2)`, and returns the `401` instead. Streamed calls such as `streamed_list_objects`, `403` responses and other `401` responses are unchanged. The resend doesn't count against `max_retry`.
-
-A token request that ends without a token after all retries is counted by the `fga-client.credentials.request.failed` metric (see [OpenTelemetry](#opentelemetry)). A failed background refresh also logs a warning on the `openfga_sdk` logger.
+The `TOKEN_EXPIRY_THRESHOLD_BUFFER_IN_SEC` and `TOKEN_EXPIRY_JITTER_IN_SEC` constants in `openfga_sdk.constants` are removed. They were never configurable, but code that imports them must stop doing so.
 
 #### OAuth2 Client Credentials (Standard OAuth2)
 
