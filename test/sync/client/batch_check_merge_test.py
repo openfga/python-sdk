@@ -31,6 +31,7 @@ from test.client.batch_check_merge_test import (
     MODEL,
     MODEL_ID,
     OTHER_MODEL_ID,
+    OTHER_STORE_ID,
     STORE_ID,
     UNMERGED,
     bad_request,
@@ -120,6 +121,48 @@ class TestSyncBatchCheckMergeEquivalentChecks(TestCase):
             ],
         )
         self.assertEqual([r.request for r in response.result], items)
+
+    @patch.object(rest.RESTClientObject, "request")
+    def test_reads_the_model_and_sends_checks_in_the_store_id_option(
+        self, mock_request
+    ):
+        server = FakeServer(store_id=OTHER_STORE_ID)
+        mock_request.side_effect = server
+
+        with OpenFgaClient(self.configuration) as client:
+            response = self.batch_check(
+                client, checks(), options={"store_id": OTHER_STORE_ID}
+            )
+
+        self.assertEqual(server.model_reads, 1)
+        self.assertEqual(sent_checks(server), [("merged-1", "viewer"), ("d", "editor")])
+        self.assertEqual(response.checks_sent, 2)
+
+    @patch.object(rest.RESTClientObject, "request")
+    def test_uses_the_store_id_option_without_a_configured_store(self, mock_request):
+        server = FakeServer(store_id=OTHER_STORE_ID)
+        mock_request.side_effect = server
+        configuration = ClientConfiguration(
+            api_url=API_URL, authorization_model_id=MODEL_ID
+        )
+
+        with OpenFgaClient(configuration) as client:
+            response = self.batch_check(
+                client, checks(), options={"store_id": OTHER_STORE_ID}
+            )
+
+        self.assertEqual(server.model_reads, 1)
+        self.assertEqual(response.checks_sent, 2)
+
+    @patch.object(rest.RESTClientObject, "request")
+    def test_rejects_a_malformed_store_id_option(self, mock_request):
+        with OpenFgaClient(self.configuration) as client:
+            with self.assertRaises(FgaValidationException):
+                self.batch_check(
+                    client, checks(), options={"store_id": "not-a-ulid/../x"}
+                )
+
+        mock_request.assert_not_called()
 
     @patch.object(rest.RESTClientObject, "request")
     def test_merges_checks_that_would_land_in_different_batches(self, mock_request):

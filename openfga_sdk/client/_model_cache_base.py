@@ -57,12 +57,14 @@ def model_read_kwargs(
 ) -> dict[str, Any]:
     """
     Return the kwargs for the authorization model read of a BatchCheck call: the
-    call's headers, and no retries. A failed read either fails the call (see
+    call's headers and store override, and no retries. A failed read either fails the call (see
     model_read_fails_call) or sends the checks unmerged right away.
     """
     kwargs: dict[str, Any] = {"_retry_params": RetryParams(max_retry=0)}
     if options is not None and options.get("headers"):
         kwargs["_headers"] = options["headers"]
+    if options is not None and options.get("store_id"):
+        kwargs["_store_id"] = options["store_id"]
     return kwargs
 
 
