@@ -400,6 +400,26 @@ class TestOpenFgaClient(IsolatedAsyncioTestCase):
             mock_request.assert_not_called()
 
     @patch.object(rest.RESTClientObject, "request")
+    def test_delete_store_with_store_id_option(self, mock_request):
+        """delete_store deletes the store from the options, not the configured one"""
+        other_store_id = "01JD9Z1F6Y0XWAGKM9KYQ8GXMC"
+        mock_request.return_value = mock_response("", 201)
+        configuration = self.configuration
+        configuration.store_id = store_id
+        with OpenFgaClient(configuration) as api_client:
+            api_client.delete_store(options={"store_id": other_store_id})
+            mock_request.assert_called_once_with(
+                "DELETE",
+                f"http://api.fga.example/stores/{other_store_id}",
+                headers=ANY,
+                body=None,
+                query_params=[],
+                post_params=[],
+                _preload_content=ANY,
+                _request_timeout=None,
+            )
+
+    @patch.object(rest.RESTClientObject, "request")
     def test_delete_store(self, mock_request):
         """Test case for delete_store
 
