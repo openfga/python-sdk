@@ -311,8 +311,8 @@ class ApiClient:
                 max_wait_in_sec,
                 attempts,
             )
-        # Raised only for a 401 from the OpenFGA API; a 401 from the token
-        # endpoint raises AuthenticationError instead
+        # A 401 from the OpenFGA API. Token requests happen outside this try, so
+        # a 401 from the token endpoint never reaches here
         except UnauthorizedException as first_attempt:
             if (
                 # No OAuth token from the SDK was sent

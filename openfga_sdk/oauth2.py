@@ -130,7 +130,7 @@ class OAuth2Client:
             if 200 <= raw_response.status <= 299:
                 return parse_token_response(raw_response)
 
-            # Any other status that isn't retried (e.g. 400, 401, 403)
+            # Not reached with the real REST client, which raises on non-2xx statuses
             raise AuthenticationError(http_resp=raw_response)
 
         # Only for mypy: the loop always returns or raises on the last attempt
