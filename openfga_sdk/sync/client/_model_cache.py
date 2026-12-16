@@ -91,8 +91,9 @@ class ModelCache(ModelCacheBase):
         options: dict[str, int | str | dict[str, int | str]] | None,
     ) -> ModelAliases:
         """
-        Read the model and work out its aliases. The read is never retried. If the SDK
-        can't get an access token for it, the error is a TokenRequestError.
+        Read the model and work out its aliases. The read is not retried, apart from
+        the single resend after a rejected token. If the SDK can't get an access
+        token for it, the error is a TokenRequestError.
         """
         try:
             response = model_reader(api, _TokenRequests).read_authorization_model(
@@ -113,8 +114,11 @@ class _TokenRequests:
     def __init__(self, oauth2_client) -> None:
         self._oauth2_client = oauth2_client
 
-    def get_authentication_header(self, client):
+    def get_access_token(self, client):
         try:
-            return self._oauth2_client.get_authentication_header(client)
+            return self._oauth2_client.get_access_token(client)
         except Exception as error:
             raise TokenRequestError(error) from error
+
+    def discard_if_past_age_guard(self, access_token):
+        return self._oauth2_client.discard_if_past_age_guard(access_token)
