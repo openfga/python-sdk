@@ -10,14 +10,14 @@ from unittest.mock import Mock
 
 from openfga_sdk.sync import oauth2 as sync_oauth2
 from openfga_sdk.sync.oauth2 import OAuth2Client, _reset_after_fork
-from test.sync.oauth2_test import FakeClock, TokenServer, credentials, ok
+from test.sync.oauth2_test import FakeClock, TokenServer, make_credentials, token_ok
 
 
 def client_with_expired_token(token="T1"):
-    client = OAuth2Client(credentials())
+    client = OAuth2Client(make_credentials())
     clock = client._clock = FakeClock()
     client._random = lambda: 0.0
-    server = TokenServer(ok(token))
+    server = TokenServer(token_ok(token))
     client.get_access_token(Mock(request=server))
     clock.set(2000)  # long past the token's expiry
     return client
@@ -42,7 +42,7 @@ class TestForkSafety(TestCase):
         old_lock.release()
 
     def test_the_reset_does_not_keep_dead_clients_alive(self):
-        client = OAuth2Client(credentials())
+        client = OAuth2Client(make_credentials())
         self.assertIn(client, sync_oauth2._instances)
         size = len(sync_oauth2._instances)
         del client
@@ -77,7 +77,7 @@ class TestForkSafety(TestCase):
                 try:
                     signal.alarm(20)  # a deadlock must not outlive the test
                     token = client.get_access_token(
-                        Mock(request=TokenServer(ok("CHILD")))
+                        Mock(request=TokenServer(token_ok("CHILD")))
                     )
                     os.write(write_end, token.encode())
                     status = 0
