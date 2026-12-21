@@ -1,6 +1,9 @@
 """
 RFC scenario 21. A failed background token refresh raises nothing in the application,
 and the process can exit without closing the client.
+
+Tests named test_<n>_... check RFC test scenario <n> from
+https://github.com/openfga/rfcs/blob/main/20261124-sdk-preemptive-token-refresh.md#test-scenarios
 """
 
 import os

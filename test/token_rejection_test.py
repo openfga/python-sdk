@@ -1,6 +1,9 @@
 """
 On a 401 from the OpenFGA API, the SDK discards the token, gets a new one and resends
 the request once (RFC scenarios 13 to 17, 23 and 30 to 33).
+
+Tests named test_<n>_... check RFC test scenario <n> from
+https://github.com/openfga/rfcs/blob/main/20261124-sdk-preemptive-token-refresh.md#test-scenarios
 """
 
 import asyncio

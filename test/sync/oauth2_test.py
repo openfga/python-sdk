@@ -1,3 +1,8 @@
+"""
+Tests named test_<n>_... check RFC test scenario <n> from
+https://github.com/openfga/rfcs/blob/main/20261124-sdk-preemptive-token-refresh.md#test-scenarios
+"""
+
 import http.server
 import logging
 import threading
