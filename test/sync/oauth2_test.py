@@ -1,3 +1,4 @@
+import http.server
 import logging
 import threading
 
@@ -10,7 +11,7 @@ from unittest.mock import Mock, call, patch
 import urllib3
 
 from openfga_sdk._version import USER_AGENT
-from openfga_sdk.configuration import Configuration
+from openfga_sdk.configuration import Configuration, RetryParams
 from openfga_sdk.constants import TOKEN_REFRESH_DEFAULT_RATIO
 from openfga_sdk.credentials import (
     CredentialConfiguration,
@@ -41,7 +42,10 @@ class TestOAuth2Client(IsolatedAsyncioTestCase):
     """TestOAuth2Client unit test"""
 
     def setUp(self):
-        pass
+        # Other tests may leave a default configuration with timeout_millisec set
+        patcher = patch.object(Configuration, "_default", None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def tearDown(self):
         pass
@@ -109,7 +113,7 @@ class TestOAuth2Client(IsolatedAsyncioTestCase):
             query_params=None,
             body=None,
             _preload_content=True,
-            _request_timeout=None,
+            _request_timeout=10.0,
             post_params={
                 "client_id": "myclientid",
                 "client_secret": "mysecret",
@@ -167,7 +171,7 @@ class TestOAuth2Client(IsolatedAsyncioTestCase):
             query_params=None,
             body=None,
             _preload_content=True,
-            _request_timeout=None,
+            _request_timeout=10.0,
             post_params={
                 "client_id": "myclientid",
                 "client_secret": "mysecret",
@@ -226,7 +230,7 @@ class TestOAuth2Client(IsolatedAsyncioTestCase):
             query_params=None,
             body=None,
             _preload_content=True,
-            _request_timeout=None,
+            _request_timeout=10.0,
             post_params={
                 "client_id": "myclientid",
                 "client_secret": "mysecret",
@@ -625,7 +629,7 @@ This is not a JSON response
             query_params=None,
             body=None,
             _preload_content=True,
-            _request_timeout=None,
+            _request_timeout=10.0,
             post_params={
                 "client_id": "myclientid",
                 "client_secret": "mysecret",
@@ -675,7 +679,7 @@ This is not a JSON response
             query_params=None,
             body=None,
             _preload_content=True,
-            _request_timeout=None,
+            _request_timeout=10.0,
             post_params={
                 "client_id": "myclientid",
                 "client_secret": "mysecret",
@@ -812,6 +816,43 @@ def make_client(seconds=0.0, max_retry=0, refresh_ratio=None):
 
 def rest_client_for(server):
     return Mock(request=server)
+
+
+class HungIssuer:
+    """
+    A local token endpoint that accepts every request and never replies. It counts
+    the requests it receives.
+    """
+
+    def __init__(self):
+        self.requests = 0
+        self.release = threading.Event()
+        issuer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                issuer.requests += 1
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                issuer.release.wait(WAIT)
+
+            def log_message(self, *_args):
+                pass
+
+        class Server(http.server.ThreadingHTTPServer):
+            def handle_error(self, *_args):
+                # The client hangs up on a request that never gets a reply
+                pass
+
+        self.server = Server(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.release.set()
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(WAIT)
 
 
 def background_threads():
@@ -1347,6 +1388,47 @@ class TestForegroundExchange(TokenLifecycleTestCase):
             client.get_access_token(rest_client_for(server))
 
         self.assertIsNone(client._exchange)
+
+    def test_10_a_token_request_attempt_times_out_after_10_seconds_by_default(self):
+        request = Mock(return_value=ok("T1")())
+
+        client = make_client()
+        self.assertEqual(client.get_access_token(Mock(request=request)), "T1")
+        self.assertEqual(request.call_count, 1)
+        self.assertEqual(request.call_args.kwargs["_request_timeout"], 10.0)
+
+    def test_10_a_set_timeout_millisec_applies_to_token_requests(self):
+        for name in ("constructor", "setter"):
+            with self.subTest(name):
+                request = Mock(return_value=ok("T1")())
+
+                if name == "constructor":
+                    client = OAuth2Client(
+                        credentials(), Configuration(timeout_millisec=2000)
+                    )
+                else:
+                    client = make_client()
+                    client.configuration.timeout_millisec = 2000
+                self.assertEqual(client.get_access_token(Mock(request=request)), "T1")
+                self.assertEqual(request.call_count, 1)
+                self.assertIsNone(request.call_args.kwargs["_request_timeout"])
+
+    def test_10_a_hung_issuer_times_out_every_attempt(self):
+        issuer = HungIssuer()
+        self.addCleanup(issuer.close)
+        configuration = Configuration()
+        configuration.retry_params = RetryParams(max_retry=1, min_wait_in_ms=1)
+        client_credentials = credentials()
+        client_credentials.configuration.api_issuer = issuer.url
+        client = OAuth2Client(client_credentials, configuration)
+        rest_client = rest.RESTClientObject(configuration)
+
+        with patch("openfga_sdk.sync.oauth2.DEFAULT_REQUEST_TIMEOUT_IN_MS", 200):
+            with self.assertRaises(urllib3.exceptions.TimeoutError):
+                client.get_access_token(rest_client)
+
+        rest_client.close()
+        self.assertEqual(issuer.requests, 2)
 
 
 class TestConcurrency(TokenLifecycleTestCase):

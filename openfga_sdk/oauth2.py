@@ -8,7 +8,11 @@ from datetime import datetime, timedelta
 import aiohttp
 
 from openfga_sdk.configuration import Configuration
-from openfga_sdk.constants import MAX_BACKOFF_TIME_IN_SEC, TOKEN_REFRESH_DEFAULT_RATIO
+from openfga_sdk.constants import (
+    DEFAULT_REQUEST_TIMEOUT_IN_MS,
+    MAX_BACKOFF_TIME_IN_SEC,
+    TOKEN_REFRESH_DEFAULT_RATIO,
+)
 from openfga_sdk.credentials import Credentials, _validate_token_refresh_ratio
 from openfga_sdk.exceptions import (
     AuthenticationError,
@@ -88,6 +92,15 @@ class OAuth2Client:
             else MAX_BACKOFF_TIME_IN_SEC
         )
 
+        # None makes the REST client fall back to timeout_millisec. Use that when the
+        # user set it, otherwise DEFAULT_REQUEST_TIMEOUT_IN_MS per attempt instead of
+        # the timeout_millisec default
+        request_timeout = (
+            None  # The REST client converts timeout_millisec to seconds
+            if self.configuration._timeout_millisec_set
+            else DEFAULT_REQUEST_TIMEOUT_IN_MS / 1000  # Converted to seconds here
+        )
+
         for attempt in range(max_retry + 1):
             try:
                 raw_response = await client.request(
@@ -97,7 +110,7 @@ class OAuth2Client:
                     query_params=None,
                     body=None,
                     _preload_content=True,
-                    _request_timeout=None,
+                    _request_timeout=request_timeout,
                     post_params=post_params,
                 )
             except (RateLimitExceededError, ServiceException) as err:
