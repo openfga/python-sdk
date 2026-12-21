@@ -1055,9 +1055,9 @@ def unavailable():
 
 class FakeRest:
     """
-    Stands in for the REST client. Each token request takes the next step (the last
-    one repeats): a response is returned, an exception is raised. While `gate` is set
-    a request waits for it before it answers.
+    Stands in for the REST client. Each token request takes the next step, and the
+    last step repeats. A step is a response to return or an exception to raise.
+    When `gate` is an event, a request waits for it before it answers.
     """
 
     def __init__(self, *steps):

@@ -737,6 +737,8 @@ WAIT = 10
 
 
 class FakeClock:
+    """A clock the test sets by hand, in seconds after BASE"""
+
     def __init__(self, seconds=0.0):
         self.now = BASE + timedelta(seconds=seconds)
 
@@ -768,8 +770,9 @@ def refused():
 
 class TokenServer:
     """
-    A fake token endpoint. Outcomes are used in order, then `default`. Set `gate`
-    to an Event to hold every request until it is set.
+    A fake token endpoint. Outcomes are used in order, then `default`. It counts
+    requests in `calls`, records the thread of each in `threads` and sets `started`
+    when one arrives. Set `gate` to an Event to hold every request until it is set.
     """
 
     def __init__(self, *outcomes, default=None):

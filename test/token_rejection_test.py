@@ -10,7 +10,6 @@ import asyncio
 import gc
 import json
 
-from datetime import timedelta
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
 
@@ -34,9 +33,9 @@ from openfga_sdk.exceptions import (
     ServiceException,
     UnauthorizedException,
 )
-from openfga_sdk.oauth2_common import utc_now
 from openfga_sdk.telemetry.attributes import TelemetryAttributes
 from openfga_sdk.telemetry.metrics import TelemetryMetrics
+from test.oauth2_test import Clock
 
 
 STORE_ID = "01YCP46JKYM8FJCQ37NMBYHE5X"
@@ -115,23 +114,20 @@ def rejected_by_challenge():
     )
 
 
-class Clock:
-    def __init__(self):
-        self.now = utc_now()
-
-    def __call__(self):
-        return self.now
-
-    def advance(self, seconds):
-        self.now += timedelta(seconds=seconds)
-
-
 class Server:
     """
-    Issues tokens T1, T2, ... and accepts API calls that carry a token in `accepts`.
-    Any other token is answered with `reject()`. `steps` scripts the next API
-    responses first: each is a function of the token that returns a response or
-    raises.
+    Fake token issuer and OpenFGA API in one. The issuer hands out T1, T2 and so on,
+    each with `expires_in`, and counts them in `token_requests`. API calls are
+    recorded in `api_calls`. A call that carries a token in `accepts` is answered,
+    and any other token gets `reject()`.
+
+    Hooks for single tests
+    - `steps` scripts the next API responses first. Each is a function of the token
+      that returns a response or raises.
+    - `on_api_call` runs on every API call, for example to move the clock while a
+      request is in flight.
+    - `fail_token` makes the issuer answer 403.
+    - `gate` holds token requests until the event is set.
     """
 
     def __init__(self, accepts=("T1",), reject=rejected_by_code, expires_in=3600):

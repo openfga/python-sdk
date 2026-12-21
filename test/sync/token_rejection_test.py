@@ -106,10 +106,15 @@ def server_error():
 
 class Server:
     """
-    A token endpoint that issues T1, T2, ... (each valid for `expires_in` seconds) and a
-    Check/model endpoint whose answer is decided by `verdict(token, number)`, which
-    returns an exception to raise or None to accept. `number` counts the requests that
-    reached the endpoint.
+    Fake token issuer and OpenFGA API in one. The issuer hands out T1, T2 and so on,
+    each with `expires_in`, and counts them in `token_requests`.
+    `token_endpoint_down` makes it answer 403 instead.
+
+    Each API call records its token in `api_tokens` and is decided by
+    `verdict(token, number)`, where `number` counts the API calls so far. The verdict
+    returns an exception to raise, or None to answer the call. `model_reads` counts
+    authorization model reads, and `batch_checks` records the token of each
+    BatchCheck call.
     """
 
     def __init__(self, verdict=None, expires_in=3600):
