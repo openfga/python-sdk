@@ -93,7 +93,7 @@ class ModelCache(ModelCacheBase):
     ) -> ModelAliases:
         """
         Read the model and work out its aliases. The read is not retried, apart from
-        the single resend after a rejected token. If the SDK can't get an access
+        the single resend after a 401. If the SDK can't get an access
         token for it, the error is a TokenRequestError.
         """
         try:

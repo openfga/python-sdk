@@ -5,18 +5,11 @@ import json
 import logging
 import math
 import random
-import re
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
-
-# parse_http_list is not part of urllib.request's documented API: it isn't in the
-# docs or in __all__ (see https://github.com/python/cpython/issues/77184). It has
-# been in the standard library for over two decades and widely used projects such
-# as requests and httpx depend on it, so we rely on it rather than write our own logic.
-from urllib.request import parse_http_list
 
 import urllib3
 
@@ -31,7 +24,6 @@ from openfga_sdk.constants import (
     TOKEN_REFRESH_MAX_RATIO,
 )
 from openfga_sdk.exceptions import AuthenticationError
-from openfga_sdk.models.auth_error_code import AuthErrorCode
 from openfga_sdk.telemetry.attributes import TelemetryAttributes
 
 
@@ -115,95 +107,6 @@ def backed_off(state: _TokenState | None, now: datetime) -> _TokenState | None:
     if retry_inside_cutoff(state, nxt):
         return deferred_until_expiry(state)
     return dataclasses.replace(state, refresh_at=nxt, is_retry=True)
-
-
-REJECTED_TOKEN_CODES: frozenset[str] = frozenset(
-    {
-        AuthErrorCode.INVALID_CLAIMS,
-        AuthErrorCode.AUTH_FAILED_INVALID_BEARER_TOKEN,
-        AuthErrorCode.AUTH_FAILED_INVALID_ISSUER,
-        AuthErrorCode.AUTH_FAILED_INVALID_AUDIENCE,
-        AuthErrorCode.AUTH_FAILED_INVALID_SUBJECT,
-    }
-)
-
-# RFC 9110 token characters
-_TOKEN = r"[A-Za-z0-9!#$%&'*+.^_`|~-]+"
-# "name=value" (spaces allowed around "=")
-_AUTH_PARAM = re.compile(rf"({_TOKEN})\s*=\s*(.*)", re.DOTALL)
-# "scheme" optionally followed by its first parameter or a token68
-_CHALLENGE = re.compile(rf"({_TOKEN})(?:\s+(.*))?", re.DOTALL)
-
-
-def _bearer_invalid_token(header_value: str) -> bool:
-    """
-    Whether a WWW-Authenticate value has a Bearer challenge with error="invalid_token"
-    """
-    # parse_http_list splits on commas outside quoted strings. An item whose first
-    # token isn't followed by "=" starts a new challenge, and may carry that
-    # challenge's first parameter. Any other item is a parameter of the current one.
-    scheme = None
-    for item in parse_http_list(header_value):
-        param = _AUTH_PARAM.fullmatch(item)
-        if param is None:
-            challenge = _CHALLENGE.fullmatch(item)
-            if challenge is None:
-                continue
-            scheme = challenge.group(1).lower()
-            rest = challenge.group(2)
-            param = _AUTH_PARAM.fullmatch(rest) if rest else None
-            if param is None:
-                continue
-        name, value = param.group(1).lower(), param.group(2).strip()
-        if len(value) >= 2 and value[0] == value[-1] == '"':
-            value = value[1:-1]
-        if scheme == "bearer" and name == "error" and value.lower() == "invalid_token":
-            return True
-    return False
-
-
-def _www_authenticate_values(headers: Mapping[str, str | None] | None) -> list[str]:
-    return [
-        value
-        for key, value in (headers or {}).items()
-        if key.lower() == "www-authenticate" and value
-    ]
-
-
-def is_token_rejected(
-    status: int | None,
-    body: bytes | bytearray | str | None,
-    headers: Mapping[str, str | None] | None,
-) -> bool:
-    """
-    Whether a response is a 401 saying the access token itself was rejected
-    """
-    if status != 401:
-        return False
-
-    if body:
-        try:
-            text = (
-                body.decode("utf-8", errors="replace")
-                if isinstance(body, (bytes, bytearray))
-                else body
-            )
-            parsed = json.loads(text)
-            if isinstance(parsed, dict):
-                code = parsed.get("code")
-                if isinstance(code, str) and code in REJECTED_TOKEN_CODES:
-                    return True
-        except Exception:
-            pass
-
-    # Edge case: `headers` is ApiException.header, built from a plain dict. With the
-    # async client (aiohttp) only the first value of a repeated header survives that,
-    # so if WWW-Authenticate comes on several lines and the Bearer challenge isn't
-    # first, it never reaches this check and error="invalid_token" is missed. The
-    # body check above still works, and OpenFGA itself doesn't send this header; only
-    # a proxy or gateway in front of it would. The sync client (urllib3) joins
-    # repeated values and isn't affected.
-    return any(_bearer_invalid_token(v) for v in _www_authenticate_values(headers))
 
 
 def build_token_request(

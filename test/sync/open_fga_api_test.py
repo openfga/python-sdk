@@ -1912,7 +1912,6 @@ class TestOpenFgaApiSync(IsolatedAsyncioTestCase):
             )
             with self.assertRaises(UnauthorizedException) as api_exception:
                 api_instance.check(body=body)
-            self.assertTrue(api_exception.exception._token_rejected)
             self.assertIsNone(api_exception.exception.parsed_exception)
             self.assertEqual(mock_request.call_count, 1)
 

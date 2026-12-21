@@ -31,7 +31,6 @@ from openfga_sdk.exceptions import (
     ServiceException,
     UnauthorizedException,
 )
-from openfga_sdk.oauth2_common import is_token_rejected
 from openfga_sdk.sync import oauth2, rest
 from openfga_sdk.telemetry import Telemetry
 from openfga_sdk.telemetry.attributes import TelemetryAttribute, TelemetryAttributes
@@ -309,16 +308,13 @@ class ApiClient:
                 max_wait_in_sec,
                 attempts,
             )
-        # A 401 from the OpenFGA API. Token requests happen outside this try, so
-        # a 401 from the token endpoint never reaches here
-        except UnauthorizedException as first_attempt:
+        # The first attempt got a 401. Any 401 from the OpenFGA API lands here,
+        # streamed or not. Token requests happen outside this try, so a 401 from
+        # the token endpoint never reaches here
+        except UnauthorizedException:
             if (
                 # No OAuth token from the SDK was sent
                 access_token is None
-                # Streamed calls are never resent
-                or _streaming
-                # The 401 doesn't say the token itself was rejected
-                or not first_attempt._token_rejected
                 # Drops the token unless it is too new to be the cause
                 or not oauth2_client.discard_if_past_age_guard(access_token)
             ):
@@ -345,9 +341,9 @@ class ApiClient:
                     max_wait_in_sec,
                     attempts,
                 )
-            except UnauthorizedException as second_attempt:
-                if second_attempt._token_rejected:
-                    oauth2_client.discard_if_past_age_guard(access_token)
+            # The resend with a new token got a 401 too
+            except UnauthorizedException:
+                oauth2_client.discard_if_past_age_guard(access_token)
                 raise
 
     def _send_with_retries(
@@ -465,7 +461,6 @@ class ApiClient:
                 time.sleep(min(random_time(retry, min_wait_in_ms), max_wait_in_sec))
                 continue
             except ApiException as e:
-                e._token_rejected = is_token_rejected(e.status, e.body, e.header)
                 if isinstance(e.body, (bytes, bytearray)):
                     e.body = bytes(e.body).decode("utf-8", errors="replace")
                 response_type = response_types_map.get(e.status, None)

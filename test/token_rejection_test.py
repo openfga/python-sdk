@@ -1,6 +1,6 @@
 """
-A 401 that says the access token was rejected: the SDK discards the token, gets a new
-one and resends the request once (RFC scenarios 16 to 23, 33, 41).
+A 401 from the OpenFGA API: the SDK discards the token, gets a new one and resends the
+request once (RFC scenarios 13 to 23, 30 to 33, 41).
 """
 
 import asyncio
@@ -44,6 +44,9 @@ CHECK_URL = f"{API_URL}/stores/{STORE_ID}/check"
 BATCH_CHECK_URL = f"{API_URL}/stores/{STORE_ID}/batch-check"
 STREAMED_URL = f"{API_URL}/stores/{STORE_ID}/streamed-list-objects"
 MODEL_URL = f"{API_URL}/stores/{STORE_ID}/authorization-models/{MODEL_ID}"
+STREAMED_401_BODY = json.dumps(
+    {"error": {"code": 16, "message": "invalid claims", "details": []}}
+)
 
 MODEL = {
     "id": MODEL_ID,
@@ -83,6 +86,10 @@ def unauthorized(code=None, headers=None):
 
 def rejected_by_code():
     return unauthorized("invalid_claims")
+
+
+def rejected_streamed():
+    return UnauthorizedException(http_resp=response(STREAMED_401_BODY, 401))
 
 
 def rejected_by_challenge():
@@ -187,6 +194,10 @@ def check_request():
     return ClientCheckRequest(user="user:anne", relation="viewer", object="document:1")
 
 
+async def chunks(result):
+    yield json.loads(result.data)
+
+
 class TestTokenRejection(IsolatedAsyncioTestCase):
     async def open(self, server, max_retry=1):
         async def handler(method, url, **kwargs):
@@ -195,8 +206,12 @@ class TestTokenRejection(IsolatedAsyncioTestCase):
         patcher = patch.object(rest.RESTClientObject, "request", side_effect=handler)
         patcher.start()
         self.addCleanup(patcher.stop)
+
+        async def stream_handler(method, url, **kwargs):
+            return chunks(await handler(method, url, **kwargs))
+
         stream_patcher = patch.object(
-            rest.RESTClientObject, "stream", side_effect=handler
+            rest.RESTClientObject, "stream", side_effect=stream_handler
         )
         stream_patcher.start()
         self.addCleanup(stream_patcher.stop)
@@ -213,12 +228,14 @@ class TestTokenRejection(IsolatedAsyncioTestCase):
         await client.check(check_request())
         self.clock.advance(AGE_GUARD)
 
-    async def test_13_rejected_token_at_the_age_guard_is_replaced_and_resent(self):
+    async def test_13_every_401_past_the_age_guard_is_resent_once(self):
         for name, reject in (
-            ("error code", rejected_by_code),
-            ("challenge", rejected_by_challenge),
+            ("error code invalid_claims", rejected_by_code),
+            ("error code forbidden", lambda: unauthorized("forbidden")),
+            ("no body", unauthorized),
+            ("no body and only a challenge", rejected_by_challenge),
         ):
-            with self.subTest(signal=name):
+            with self.subTest(response=name):
                 server = Server(accepts=("T1", "T2"), reject=reject)
                 client = await self.open(server)
                 await self.prime(client)
@@ -389,16 +406,15 @@ class TestTokenRejection(IsolatedAsyncioTestCase):
         self.assertEqual(server.tokens, ["T1"] * 4 + ["T2"])
         self.assertEqual(self.oauth2._token_state.access_token, "T2")
 
-    async def test_13_second_rejection_goes_to_the_caller(self):
+    async def test_13_a_second_401_goes_to_the_caller_and_the_new_token_is_kept(self):
         server = Server(accepts=())
         client = await self.open(server)
         server.steps = [lambda token: response('{"allowed": true}')]
         await self.prime(client)
 
-        with self.assertRaises(UnauthorizedException) as raised:
+        with self.assertRaises(UnauthorizedException):
             await client.check(check_request())
 
-        self.assertTrue(raised.exception._token_rejected)
         self.assertEqual(server.tokens, ["T1", "T1", "T2"])
         self.assertEqual(server.token_requests, 2)
         # The new token is within its age guard, so it is kept
@@ -413,7 +429,6 @@ class TestTokenRejection(IsolatedAsyncioTestCase):
         with self.assertRaises(UnauthorizedException) as raised:
             await client.check(check_request())
 
-        self.assertTrue(raised.exception._token_rejected)
         self.assertIsNone(raised.exception.parsed_exception)
         self.assertEqual(server.tokens, ["T1", "T1", "T2"])
         self.assertEqual(server.token_requests, 2)
@@ -448,42 +463,23 @@ class TestTokenRejection(IsolatedAsyncioTestCase):
         self.assertEqual(server.token_requests, 2)
         self.assertEqual(server.tokens, ["T1", "T2"])
 
-    async def test_17_forbidden_keeps_the_token(self):
-        server = Server()
-        client = await self.open(server)
-        await self.prime(client)
-        server.steps = [
-            lambda token: (_ for _ in ()).throw(
-                ForbiddenException(http_resp=response('{"code": "x"}', 403))
-            )
-        ]
-        with self.assertRaises(ForbiddenException):
-            await client.check(check_request())
-        self.assertEqual(server.token_requests, 1)
-        self.assertEqual(server.tokens, ["T1", "T1"])
-        self.assertEqual(self.oauth2._token_state.access_token, "T1")
-
-    async def test_13_unauthorized_without_a_rejection_signal_keeps_the_token(self):
-        for name, error in (
-            ("forbidden", lambda: unauthorized("forbidden")),
-            ("bearer_token_missing", lambda: unauthorized("bearer_token_missing")),
-            ("unauthenticated", lambda: unauthorized("unauthenticated")),
-            ("empty body", lambda: unauthorized()),
-            (
-                "other challenge",
-                lambda: unauthorized(headers={"WWW-Authenticate": 'ApiKey realm="x"'}),
-            ),
+    async def test_17_a_403_keeps_the_token(self):
+        for name, body in (
+            ("code forbidden", '{"code": "forbidden"}'),
+            ("code invalid_claims", '{"code": "invalid_claims"}'),
+            ("no body", ""),
         ):
-            with self.subTest(case=name):
-                server = Server(accepts=(), reject=error)
+            with self.subTest(body=name):
+                server = Server()
                 client = await self.open(server)
-                server.steps = [lambda token: response('{"allowed": true}')]
                 await self.prime(client)
 
-                with self.assertRaises(UnauthorizedException) as raised:
-                    await client.check(check_request())
+                def forbidden(token):
+                    raise ForbiddenException(http_resp=response(body, 403))
 
-                self.assertFalse(raised.exception._token_rejected)
+                server.steps = [forbidden]
+                with self.assertRaises(ForbiddenException):
+                    await client.check(check_request())
                 self.assertEqual(server.token_requests, 1)
                 self.assertEqual(server.tokens, ["T1", "T1"])
                 self.assertEqual(self.oauth2._token_state.access_token, "T1")
@@ -546,23 +542,95 @@ class TestTokenRejection(IsolatedAsyncioTestCase):
         self.assertEqual(server.token_requests, 2)
         self.assertEqual(server.tokens, ["T1", "T1", "T2"])
 
-    async def test_streamed_calls_keep_the_token_and_are_not_resent(self):
-        server = Server(accepts=("T2",))
-        client = await self.open(server)
-        server.steps = [lambda token: response('{"allowed": true}')]
-        await self.prime(client)
+    async def test_30_a_streamed_401_follows_the_same_rules(self):
+        request = ClientListObjectsRequest(
+            user="user:anne", relation="viewer", type="document"
+        )
 
-        with self.assertRaises(UnauthorizedException):
-            async for _ in client.streamed_list_objects(
-                ClientListObjectsRequest(
-                    user="user:anne", relation="viewer", type="document"
+        with self.subTest(case="at the age guard"):
+            server = Server(accepts=("T1", "T2"), reject=rejected_streamed)
+            client = await self.open(server)
+            await self.prime(client)
+            server.accepts = {"T2"}
+
+            results = [r.object async for r in client.streamed_list_objects(request)]
+
+            self.assertEqual(results, ["document:1"])
+            self.assertEqual(server.token_requests, 2)
+            self.assertEqual(server.tokens, ["T1", "T1", "T2"])
+            self.assertEqual(self.oauth2._token_state.access_token, "T2")
+
+        with self.subTest(case="within the age guard"):
+            server = Server(accepts=("T2",), reject=rejected_streamed)
+            client = await self.open(server)
+            server.steps = [lambda token: response('{"allowed": true}')]
+            await client.check(check_request())
+
+            with self.assertRaises(UnauthorizedException):
+                async for _ in client.streamed_list_objects(request):
+                    pass
+
+            self.assertEqual(server.token_requests, 1)
+            self.assertEqual(server.tokens, ["T1", "T1"])
+            self.assertEqual(self.oauth2._token_state.access_token, "T1")
+
+    async def test_31_execute_api_request_resends_once_on_a_401(self):
+        for max_retry in (1, 0):
+            with self.subTest(max_retry=max_retry):
+                server = Server(accepts=("T1", "T2"))
+                client = await self.open(server, max_retry=max_retry)
+                await self.prime(client)
+                server.accepts = {"T2"}
+
+                raw = await client.execute_api_request(
+                    operation_name="CustomCheck",
+                    method="POST",
+                    path="/stores/{store_id}/check",
+                    path_params={"store_id": STORE_ID},
+                    body={"tuple_key": {}},
                 )
-            ):
-                pass
 
-        self.assertEqual(server.token_requests, 1)
-        self.assertEqual(server.tokens, ["T1", "T1"])
-        self.assertEqual(self.oauth2._token_state.access_token, "T1")
+                self.assertEqual(raw.status, 200)
+                self.assertEqual(server.token_requests, 2)
+                self.assertEqual(server.tokens, ["T1", "T1", "T2"])
+                self.assertEqual(self.oauth2._token_state.access_token, "T2")
+
+    async def test_32_execute_streamed_api_request_resends_once_on_a_401(self):
+        def streamed(client):
+            return client.execute_streamed_api_request(
+                operation_name="CustomStreamedListObjects",
+                method="POST",
+                path="/stores/{store_id}/streamed-list-objects",
+                path_params={"store_id": STORE_ID},
+                body={},
+            )
+
+        with self.subTest(case="at the age guard"):
+            server = Server(accepts=("T1", "T2"), reject=rejected_streamed)
+            client = await self.open(server)
+            await self.prime(client)
+            server.accepts = {"T2"}
+
+            results = [chunk async for chunk in streamed(client)]
+
+            self.assertEqual(results, [{"result": {"object": "document:1"}}])
+            self.assertEqual(server.token_requests, 2)
+            self.assertEqual(server.tokens, ["T1", "T1", "T2"])
+            self.assertEqual(self.oauth2._token_state.access_token, "T2")
+
+        with self.subTest(case="within the age guard"):
+            server = Server(accepts=("T2",), reject=rejected_streamed)
+            client = await self.open(server)
+            server.steps = [lambda token: response('{"allowed": true}')]
+            await client.check(check_request())
+
+            with self.assertRaises(UnauthorizedException):
+                async for _ in streamed(client):
+                    pass
+
+            self.assertEqual(server.token_requests, 1)
+            self.assertEqual(server.tokens, ["T1", "T1"])
+            self.assertEqual(self.oauth2._token_state.access_token, "T1")
 
     async def test_resend_count_continues_across_the_resend(self):
         def rate_limited(token):

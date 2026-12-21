@@ -36,10 +36,14 @@ from test.sync.oauth2_test import WAIT, FakeClock, join_all, run_in_threads
 
 
 CHECK_URL = f"{API_URL}/stores/{STORE_ID}/check"
+STREAMED_URL = f"{API_URL}/stores/{STORE_ID}/streamed-list-objects"
 # For a token with expires_in 3600: age guard 300 s, refresh point at 2856 s
 AGE_GUARD = 300
 
 INVALID_CLAIMS = json.dumps({"code": "invalid_claims", "message": "invalid claims"})
+STREAMED_401_BODY = json.dumps(
+    {"error": {"code": 16, "message": "invalid claims", "details": []}}
+)
 BEARER_INVALID_TOKEN = 'Bearer error="invalid_token", error_description="expired"'
 
 
@@ -62,12 +66,16 @@ def rejected_by_code():
     return unauthorized(INVALID_CLAIMS)
 
 
+def rejected_streamed():
+    return unauthorized(STREAMED_401_BODY)
+
+
 def rejected_by_challenge():
     return unauthorized("", www_authenticate=BEARER_INVALID_TOKEN)
 
 
-def forbidden():
-    return ForbiddenException(http_resp=response('{"code": "forbidden"}', 403))
+def forbidden(body='{"code": "forbidden"}'):
+    return ForbiddenException(http_resp=response(body, 403))
 
 
 def server_error():
@@ -117,6 +125,8 @@ class Server:
 
         if url == CHECK_URL:
             return response('{"allowed": true}')
+        if url == STREAMED_URL:
+            return response('{"result": {"object": "document:1"}}')
         if url.startswith(MODELS_URL):
             with self._lock:
                 self.model_reads += 1
@@ -165,6 +175,9 @@ class TokenRejectionTestCase(TestCase):
         patcher = patch.object(rest.RESTClientObject, "request")
         self.request = patcher.start()
         self.addCleanup(patcher.stop)
+        patcher = patch.object(rest.RESTClientObject, "stream")
+        self.stream = patcher.start()
+        self.addCleanup(patcher.stop)
         patcher = patch("time.sleep")
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -175,6 +188,9 @@ class TokenRejectionTestCase(TestCase):
         to `age` seconds. `age=None` leaves the client without a token.
         """
         self.request.side_effect = server
+        self.stream.side_effect = lambda *args, **kwargs: iter(
+            [json.loads(server(*args, **kwargs).data)]
+        )
         client = OpenFgaClient(configuration(max_retry))
         self.addCleanup(client.close)
         self.oauth2 = client._api._oauth2_client
@@ -199,13 +215,15 @@ def rejecting(token_name, error, from_number=1):
 
 
 class TestRejectedToken(TokenRejectionTestCase):
-    def test_13_each_signal_discards_the_token_and_resends_once(self):
-        signals = {
-            "error code": rejected_by_code,
-            "invalid_token challenge": rejected_by_challenge,
+    def test_13_every_401_past_the_age_guard_is_resent_once(self):
+        responses = {
+            "error code invalid_claims": rejected_by_code,
+            "error code forbidden": lambda: unauthorized('{"code": "forbidden"}'),
+            "no body": lambda: unauthorized(""),
+            "no body and only a challenge": rejected_by_challenge,
         }
-        for name, error in signals.items():
-            with self.subTest(signal=name):
+        for name, error in responses.items():
+            with self.subTest(response=name):
                 server = Server()
                 client = self.open(server)
                 server.verdict = rejecting("T1", error)
@@ -213,17 +231,9 @@ class TestRejectedToken(TokenRejectionTestCase):
                 result = client.check(check_request())
 
                 self.assertTrue(result.allowed)
+                self.assertEqual(server.token_requests, 1)
                 self.assertEqual(server.api_tokens, ["T1", "T2"])
                 self.assertEqual(self.token(), "T2")
-
-    def test_13_a_401_with_no_body_and_only_a_challenge_recovers(self):
-        server = Server()
-        client = self.open(server)
-        server.verdict = rejecting("T1", rejected_by_challenge)
-
-        self.assertTrue(client.check(check_request()).allowed)
-
-        self.assertEqual(server.api_tokens, ["T1", "T2"])
 
     def test_an_overridden_authorization_header_is_not_blamed_on_the_token(self):
         server = Server()
@@ -440,27 +450,19 @@ class TestRejectedToken(TokenRejectionTestCase):
         self.assertEqual(server.token_requests, 2)
         self.assertEqual(server.api_tokens, ["T1", "T2"])
 
-    def test_17_other_failures_keep_the_token(self):
+    def test_17_a_403_keeps_the_token(self):
         errors = {
-            "403": forbidden,
-            "401 forbidden": lambda: unauthorized('{"code": "forbidden"}'),
-            "401 bearer_token_missing": lambda: unauthorized(
-                '{"code": "bearer_token_missing"}'
-            ),
-            "401 unauthenticated": lambda: unauthorized('{"code": "unauthenticated"}'),
-            "401 with an empty body": lambda: unauthorized(""),
-            "401 without a code": lambda: unauthorized("{}"),
-            "401 with other challenge": lambda: unauthorized(
-                "{}", www_authenticate='Basic error="invalid_token"'
-            ),
+            "code forbidden": forbidden,
+            "code invalid_claims": lambda: forbidden('{"code": "invalid_claims"}'),
+            "no body": lambda: forbidden(""),
         }
         for name, error in errors.items():
-            with self.subTest(failure=name):
+            with self.subTest(body=name):
                 server = Server()
                 client = self.open(server)
                 server.verdict = rejecting("T1", error)
 
-                with self.assertRaises((UnauthorizedException, ForbiddenException)):
+                with self.assertRaises(ForbiddenException):
                     client.check(check_request())
 
                 self.assertEqual(server.api_tokens, ["T1"])
@@ -537,22 +539,88 @@ class TestRejectedToken(TokenRejectionTestCase):
 
         self.assertEqual(server.api_tokens, ["T1", "T2"])
 
-    def test_a_streamed_call_is_not_resent_and_keeps_the_token(self):
-        server = Server()
-        client = self.open(server)
+    def test_30_a_streamed_401_follows_the_same_rules(self):
         request = ClientListObjectsRequest(
             user="user:anne", relation="viewer", type="document"
         )
 
-        with patch.object(
-            rest.RESTClientObject, "stream", side_effect=rejected_by_code()
-        ) as stream:
+        with self.subTest(case="at the age guard"):
+            server = Server()
+            client = self.open(server)
+            server.verdict = rejecting("T1", rejected_streamed)
+
+            results = [r.object for r in client.streamed_list_objects(request)]
+
+            self.assertEqual(results, ["document:1"])
+            self.assertEqual(server.token_requests, 1)
+            self.assertEqual(server.api_tokens, ["T1", "T2"])
+            self.assertEqual(self.token(), "T2")
+
+        with self.subTest(case="within the age guard"):
+            server = Server()
+            client = self.open(server, age=10)
+            server.verdict = rejecting("T1", rejected_streamed)
+
             with self.assertRaises(UnauthorizedException):
                 list(client.streamed_list_objects(request))
 
-        self.assertEqual(stream.call_count, 1)
-        self.assertEqual(server.token_requests, 0)
-        self.assertEqual(self.token(), "T1")
+            self.assertEqual(server.token_requests, 0)
+            self.assertEqual(server.api_tokens, ["T1"])
+            self.assertEqual(self.token(), "T1")
+
+    def test_31_execute_api_request_resends_once_on_a_401(self):
+        for max_retry in (1, 0):
+            with self.subTest(max_retry=max_retry):
+                server = Server()
+                client = self.open(server, max_retry=max_retry)
+                server.verdict = rejecting("T1", rejected_by_code)
+
+                raw = client.execute_api_request(
+                    operation_name="CustomCheck",
+                    method="POST",
+                    path="/stores/{store_id}/check",
+                    path_params={"store_id": STORE_ID},
+                    body={"tuple_key": {}},
+                )
+
+                self.assertEqual(raw.status, 200)
+                self.assertEqual(server.token_requests, 1)
+                self.assertEqual(server.api_tokens, ["T1", "T2"])
+                self.assertEqual(self.token(), "T2")
+
+    def test_32_execute_streamed_api_request_resends_once_on_a_401(self):
+        def streamed(client):
+            return client.execute_streamed_api_request(
+                operation_name="CustomStreamedListObjects",
+                method="POST",
+                path="/stores/{store_id}/streamed-list-objects",
+                path_params={"store_id": STORE_ID},
+                body={},
+            )
+
+        with self.subTest(case="at the age guard"):
+            server = Server()
+            client = self.open(server)
+            server.verdict = rejecting("T1", rejected_streamed)
+
+            results = list(streamed(client))
+
+            self.assertEqual(results, [{"result": {"object": "document:1"}}])
+            self.assertEqual(server.token_requests, 1)
+            self.assertEqual(server.api_tokens, ["T1", "T2"])
+            self.assertEqual(self.token(), "T2")
+
+        with self.subTest(case="within the age guard"):
+            server = Server()
+            client = self.open(server, age=10)
+            server.verdict = rejecting("T1", rejected_streamed)
+
+            with self.assertRaises(UnauthorizedException):
+                list(streamed(client))
+
+            self.assertEqual(server.token_requests, 0)
+            self.assertEqual(server.api_tokens, ["T1"])
+            self.assertEqual(self.token(), "T1")
 
     def test_a_rejected_model_read_recovers_through_the_model_cache(self):
         server = Server()

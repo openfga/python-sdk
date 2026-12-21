@@ -10,12 +10,10 @@ from openfga_sdk._version import USER_AGENT
 from openfga_sdk.credentials import CredentialConfiguration, Credentials
 from openfga_sdk.exceptions import AuthenticationError
 from openfga_sdk.oauth2_common import (
-    REJECTED_TOKEN_CODES,
     _TokenState,
     backed_off,
     build_token_request,
     deferred_until_expiry,
-    is_token_rejected,
     new_token_state,
     parse_token_response,
     retry_inside_cutoff,
@@ -213,98 +211,6 @@ def test_backed_off_none_or_expired():
     assert backed_off(state, T0 + sec(101)) is None
 
 
-def test_rejected_codes_exact():
-    assert REJECTED_TOKEN_CODES == frozenset(
-        {
-            "invalid_claims",
-            "auth_failed_invalid_bearer_token",
-            "auth_failed_invalid_issuer",
-            "auth_failed_invalid_audience",
-            "auth_failed_invalid_subject",
-        }
-    )
-
-
-@pytest.mark.parametrize("code", sorted(REJECTED_TOKEN_CODES))
-def test_rejected_code_in_body(code):
-    body = json.dumps({"code": code, "message": "x"})
-    assert is_token_rejected(401, body.encode(), None) is True
-    assert is_token_rejected(401, body, {}) is True
-    assert is_token_rejected(401, bytearray(body.encode()), {}) is True
-
-
-@pytest.mark.parametrize(
-    "code", ["forbidden", "bearer_token_missing", "unauthenticated", "no_auth_error"]
-)
-def test_non_rejected_codes(code):
-    assert is_token_rejected(401, json.dumps({"code": code}).encode(), None) is False
-
-
-@pytest.mark.parametrize(
-    "body",
-    [None, b"", "", b"not json", b"\xff\xfe", b'["invalid_claims"]', b'{"code": 5}'],
-)
-def test_unusable_bodies(body):
-    assert is_token_rejected(401, body, None) is False
-
-
-@pytest.mark.parametrize("status", [None, 200, 400, 403, 500])
-def test_only_401_counts(status):
-    body = b'{"code": "invalid_claims"}'
-    headers = {"WWW-Authenticate": 'Bearer error="invalid_token"'}
-    assert is_token_rejected(status, body, headers) is False
-
-
-@pytest.mark.parametrize(
-    ("header", "expected"),
-    [
-        ('Bearer error="invalid_token"', True),
-        ("Bearer error=invalid_token", True),
-        ('bearer error="invalid_token"', True),
-        ('BEARER ERROR="invalid_token"', True),
-        (
-            'Bearer realm="api", error="invalid_token", error_description="expired"',
-            True,
-        ),
-        (
-            'Basic realm="x", Bearer realm="api", error="invalid_token", '
-            'error_description="expired"',
-            True,
-        ),
-        ('Basic error="invalid_token"', False),
-        ('Basic error=invalid_token, Bearer realm="a"', False),
-        ('Bearer realm="a", Basic error="invalid_token"', False),
-        ('Bearer error="insufficient_scope"', False),
-        ('Bearer error_description="invalid_token"', False),
-        ("Bearer", False),
-        ("", False),
-        ('Bearer error="invalid\\_token"', True),
-        ('Bearer realm="a,b", error="invalid_token"', True),
-        ('Bearer error = "invalid_token"', True),
-        ('Negotiate abc==, Bearer error="invalid_token"', True),
-        ("Bearer abc==", False),
-        ('Basic error="invalid_token", Bearer realm="x"', False),
-        ('Bearer error="invalid_token_x"', False),
-        (', ,Bearer  error="INVALID_TOKEN"', True),
-    ],
-)
-def test_www_authenticate_header(header, expected):
-    assert is_token_rejected(401, None, {"www-authenticate": header}) is expected
-
-
-def test_www_authenticate_unterminated_quote_does_not_raise():
-    result = is_token_rejected(
-        401, None, {"www-authenticate": 'Bearer error="invalid_token'}
-    )
-    assert isinstance(result, bool)
-
-
-def test_www_authenticate_key_case():
-    value = 'Bearer error="invalid_token"'
-    assert is_token_rejected(401, None, {"WWW-Authenticate": value}) is True
-    assert is_token_rejected(401, None, {"other": value}) is False
-
-
 def make_credentials(**kwargs):
     base = {
         "client_id": "id",
@@ -379,24 +285,6 @@ def test_parse_token_response_invalid(payload):
 def test_parse_token_response_bad_json():
     with pytest.raises(AuthenticationError):
         parse_token_response(response(b"nope", raw=True))
-
-
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    [
-        ("a, b ,c", ["a", "b", "c"]),
-        ('Bearer realm="a,b", error="x"', ['Bearer realm="a,b"', 'error="x"']),
-        ('x="a\\"b", y=1', ['x="a"b"', "y=1"]),
-        ('Bearer error="invalid\\_token"', ['Bearer error="invalid_token"']),
-        (', ,Bearer  error="x"', ["", "", 'Bearer  error="x"']),
-        ("", []),
-    ],
-)
-def test_parse_http_list_contract(value, expected):
-    """Pin the stdlib behaviour _bearer_invalid_token relies on, so a change in a future Python version fails here first."""
-    from urllib.request import parse_http_list
-
-    assert parse_http_list(value) == expected
 
 
 def test_backed_off_with_a_huge_cutoff_defers_to_expiry():
