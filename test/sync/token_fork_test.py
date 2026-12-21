@@ -24,7 +24,7 @@ def client_with_expired_token(token="T1"):
 
 
 class TestForkSafety(TestCase):
-    def test_38_the_reset_gives_new_state_and_keeps_the_token(self):
+    def test_the_reset_gives_new_state_and_keeps_the_token(self):
         client = client_with_expired_token()
         other = client_with_expired_token("T9")
         old_lock = client._lock
@@ -41,7 +41,7 @@ class TestForkSafety(TestCase):
         self.assertIsNot(other._lock, old_lock)
         old_lock.release()
 
-    def test_38_the_reset_does_not_keep_dead_clients_alive(self):
+    def test_the_reset_does_not_keep_dead_clients_alive(self):
         client = OAuth2Client(credentials())
         self.assertIn(client, sync_oauth2._instances)
         size = len(sync_oauth2._instances)
@@ -50,7 +50,7 @@ class TestForkSafety(TestCase):
         self.assertLess(len(sync_oauth2._instances), size)
 
     @skipUnless(hasattr(os, "fork"), "needs os.fork")
-    def test_38_a_forked_child_can_get_a_token_while_the_parent_held_the_lock(self):
+    def test_a_forked_child_can_get_a_token_while_the_parent_held_the_lock(self):
         client = client_with_expired_token()
         parent_lock = client._lock
         holding = threading.Event()

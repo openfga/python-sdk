@@ -15,7 +15,7 @@ SCRIPT = """
 import sys, threading, time
 from datetime import datetime, timedelta, timezone
 
-from openfga_sdk.credentials import CredentialConfiguration, Credentials, TokenRefreshConfiguration
+from openfga_sdk.credentials import CredentialConfiguration, Credentials
 from openfga_sdk.configuration import Configuration
 from openfga_sdk.exceptions import ServiceException
 from openfga_sdk.oauth2_common import new_token_state
@@ -34,7 +34,7 @@ credentials = Credentials(
 oauth2 = OAuth2Client(credentials, configuration)
 oauth2._token_state = new_token_state(
     "T1", 1000, datetime.now(timezone.utc) - timedelta(seconds=900),
-    TokenRefreshConfiguration(),
+    0.8,
 )
 
 
@@ -76,13 +76,13 @@ class TestProcessExit(TestCase):
         self.assertNotIn("Traceback", result.stderr)
         self.assertNotIn("Exception in thread", result.stderr)
 
-    def test_31_a_failed_background_refresh_raises_nothing_in_the_application(self):
+    def test_21_a_failed_background_refresh_raises_nothing_in_the_application(self):
         result, elapsed = self.run_script("fail")
 
         self.assert_clean_exit(result)
         self.assertLess(elapsed, 30)
 
-    def test_31_the_process_exits_without_waiting_for_a_hanging_refresh(self):
+    def test_21_the_process_exits_without_waiting_for_a_hanging_refresh(self):
         result, elapsed = self.run_script("hang")
 
         self.assert_clean_exit(result)

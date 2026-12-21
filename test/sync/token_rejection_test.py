@@ -36,6 +36,9 @@ from test.sync.oauth2_test import WAIT, FakeClock, join_all, run_in_threads
 
 
 CHECK_URL = f"{API_URL}/stores/{STORE_ID}/check"
+# For a token with expires_in 3600: age guard 300 s, refresh point at 2856 s
+AGE_GUARD = 300
+
 INVALID_CLAIMS = json.dumps({"code": "invalid_claims", "message": "invalid claims"})
 BEARER_INVALID_TOKEN = 'Bearer error="invalid_token", error_description="expired"'
 
@@ -73,13 +76,14 @@ def server_error():
 
 class Server:
     """
-    A token endpoint that issues T1, T2, ... (each valid for 1000 seconds) and a
+    A token endpoint that issues T1, T2, ... (each valid for `expires_in` seconds) and a
     Check/model endpoint whose answer is decided by `verdict(token, number)`, which
     returns an exception to raise or None to accept. `number` counts the requests that
     reached the endpoint.
     """
 
-    def __init__(self, verdict=None):
+    def __init__(self, verdict=None, expires_in=3600):
+        self.expires_in = expires_in
         self.verdict = verdict or (lambda token, number: None)
         self.token_endpoint_down = False
         self.token_requests = 0
@@ -98,7 +102,9 @@ class Server:
             if self.token_endpoint_down:
                 return response('{"reason": "Unauthorized"}', 403)
             return response(
-                json.dumps({"access_token": f"T{number}", "expires_in": 1000})
+                json.dumps(
+                    {"access_token": f"T{number}", "expires_in": self.expires_in}
+                )
             )
 
         token = kwargs["headers"]["Authorization"].removeprefix("Bearer ")
@@ -163,7 +169,7 @@ class TokenRejectionTestCase(TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def open(self, server, max_retry=0, age=100):
+    def open(self, server, max_retry=0, age=AGE_GUARD):
         """
         A client whose first call has got token T1 at t=0, with the clock then moved
         to `age` seconds. `age=None` leaves the client without a token.
@@ -193,7 +199,7 @@ def rejecting(token_name, error, from_number=1):
 
 
 class TestRejectedToken(TokenRejectionTestCase):
-    def test_16_each_signal_discards_the_token_and_resends_once(self):
+    def test_13_each_signal_discards_the_token_and_resends_once(self):
         signals = {
             "error code": rejected_by_code,
             "invalid_token challenge": rejected_by_challenge,
@@ -210,7 +216,7 @@ class TestRejectedToken(TokenRejectionTestCase):
                 self.assertEqual(server.api_tokens, ["T1", "T2"])
                 self.assertEqual(self.token(), "T2")
 
-    def test_16_a_401_with_no_body_and_only_a_challenge_recovers(self):
+    def test_13_a_401_with_no_body_and_only_a_challenge_recovers(self):
         server = Server()
         client = self.open(server)
         server.verdict = rejecting("T1", rejected_by_challenge)
@@ -237,7 +243,7 @@ class TestRejectedToken(TokenRejectionTestCase):
             self.assertEqual(used, expected)
         self.assertEqual(headers["Authorization"], "Bearer other")
 
-    def test_17_a_young_token_is_kept_and_the_401_goes_to_the_caller(self):
+    def test_14_a_young_token_is_kept_and_the_401_goes_to_the_caller(self):
         server = Server()
         client = self.open(server, age=10)
         server.verdict = rejecting("T1", rejected_by_code)
@@ -249,7 +255,7 @@ class TestRejectedToken(TokenRejectionTestCase):
         self.assertEqual(server.token_requests, 0)
         self.assertEqual(self.token(), "T1")
 
-    def test_19_a_kept_token_is_reused_once_the_server_accepts_it(self):
+    def test_15_a_kept_token_is_reused_once_the_server_accepts_it(self):
         server = Server()
         client = self.open(server, age=10)
         server.verdict = rejecting("T1", rejected_by_code)
@@ -266,7 +272,7 @@ class TestRejectedToken(TokenRejectionTestCase):
         self.assertEqual(server.api_tokens, ["T1", "T1"])
         self.assertEqual(self.token(), "T1")
 
-    def test_17_a_token_a_call_just_fetched_is_kept_too(self):
+    def test_14_a_token_a_call_just_fetched_is_kept_too(self):
         server = Server(rejecting("T1", rejected_by_code))
         client = self.open(server, age=None)
 
@@ -290,8 +296,8 @@ class TestRejectedToken(TokenRejectionTestCase):
         self.assertEqual(server.token_requests, 0)
         self.assertEqual(self.token(), "T1")
 
-    def test_18_the_age_guard_boundary(self):
-        for age, resent in [(29.999, False), (30, True)]:
+    def test_14_the_age_guard_boundary(self):
+        for age, resent in [(AGE_GUARD - 0.001, False), (AGE_GUARD, True)]:
             with self.subTest(age=age):
                 server = Server()
                 client = self.open(server, age=age)
@@ -305,7 +311,69 @@ class TestRejectedToken(TokenRejectionTestCase):
                         client.check(check_request())
                     self.assertEqual(server.api_tokens, ["T1"])
 
-    def test_20_a_second_401_goes_to_the_caller_and_the_new_token_is_kept(self):
+    def test_14_a_short_lived_token_has_a_proportionally_shorter_age_guard(self):
+        # A token with expires_in 60 has an age guard of 15 s
+        for age, resent in [(14.9, False), (15, True)]:
+            with self.subTest(age=age):
+                server = Server(expires_in=60)
+                client = self.open(server, age=age)
+                server.verdict = rejecting("T1", rejected_by_code)
+
+                if resent:
+                    self.assertTrue(client.check(check_request()).allowed)
+                    self.assertEqual(server.token_requests, 1)
+                    self.assertEqual(server.api_tokens, ["T1", "T2"])
+                else:
+                    with self.assertRaises(UnauthorizedException):
+                        client.check(check_request())
+                    self.assertEqual(server.token_requests, 0)
+                    self.assertEqual(server.api_tokens, ["T1"])
+                    self.assertEqual(self.token(), "T1")
+
+    def test_15_a_token_rejected_for_four_minutes_is_kept_until_the_server_accepts_it(
+        self,
+    ):
+        server = Server()
+        client = self.open(server, age=0)
+        server.verdict = rejecting("T1", rejected_by_code)
+
+        # OpenFGA's clock is 4 minutes behind the token's iat
+        for age in (0, 120, 239):
+            self.clock.set(age)
+            with self.assertRaises(UnauthorizedException):
+                client.check(check_request())
+            self.assertEqual(self.token(), "T1")
+
+        self.clock.set(240)
+        server.verdict = lambda token, number: None
+        result = client.check(check_request())
+
+        self.assertTrue(result.allowed)
+        self.assertEqual(server.token_requests, 0)
+        self.assertEqual(server.api_tokens, ["T1"] * 4)
+        self.assertEqual(self.token(), "T1")
+
+    def test_15_a_token_rejected_for_six_minutes_is_replaced_at_the_age_guard(self):
+        server = Server()
+        client = self.open(server, age=0)
+        server.verdict = rejecting("T1", rejected_by_code)
+
+        # OpenFGA's clock is 6 minutes behind the token's iat
+        for age in (0, 120, 299):
+            self.clock.set(age)
+            with self.assertRaises(UnauthorizedException):
+                client.check(check_request())
+            self.assertEqual(self.token(), "T1")
+
+        self.clock.set(AGE_GUARD)
+        result = client.check(check_request())
+
+        self.assertTrue(result.allowed)
+        self.assertEqual(server.token_requests, 1)
+        self.assertEqual(server.api_tokens, ["T1"] * 4 + ["T2"])
+        self.assertEqual(self.token(), "T2")
+
+    def test_13_a_second_401_goes_to_the_caller_and_the_new_token_is_kept(self):
         server = Server()
         client = self.open(server)
         server.verdict = lambda token, number: rejected_by_code()
@@ -330,7 +398,7 @@ class TestRejectedToken(TokenRejectionTestCase):
         self.assertEqual(server.token_requests, 1)
         self.assertEqual(self.token(), "T2")
 
-    def test_21_parallel_rejections_cause_one_exchange(self):
+    def test_16_parallel_rejections_cause_one_exchange(self):
         barrier = threading.Barrier(4)
         server = Server()
         client = self.open(server)
@@ -353,13 +421,15 @@ class TestRejectedToken(TokenRejectionTestCase):
         self.assertEqual(self.token(), "T2")
         self.assertEqual(sorted(server.api_tokens), ["T1"] * 4 + ["T2"] * 4)
 
-    def test_22_a_rejection_after_the_guard_does_not_reuse_the_token_just_fetched(self):
+    def test_16_a_rejection_after_the_guard_does_not_reuse_the_token_just_fetched(self):
         server = Server()
         client = self.open(server, age=None)
 
         def slow_rejection(token, number):
             if token == "T1":
-                self.clock.set(100)  # the request took long enough to age the token
+                self.clock.set(
+                    AGE_GUARD
+                )  # the request took long enough to age the token
                 return rejected_by_code()
             return None
 
@@ -370,7 +440,7 @@ class TestRejectedToken(TokenRejectionTestCase):
         self.assertEqual(server.token_requests, 2)
         self.assertEqual(server.api_tokens, ["T1", "T2"])
 
-    def test_23_other_failures_keep_the_token(self):
+    def test_17_other_failures_keep_the_token(self):
         errors = {
             "403": forbidden,
             "401 forbidden": lambda: unauthorized('{"code": "forbidden"}'),
@@ -409,7 +479,7 @@ class TestRejectedToken(TokenRejectionTestCase):
         self.assertEqual(server.api_tokens, ["T1"])
         self.assertIsNone(self.token())
 
-    def test_33_the_resend_happens_without_retries_and_keeps_both_budgets(self):
+    def test_23_the_resend_happens_without_retries_and_keeps_both_budgets(self):
         for max_retry, plan, expected in [
             (0, {1: rejected_by_code}, [0, 1]),
             (1, {1: server_error, 2: rejected_by_code, 3: server_error}, [0, 1, 2, 3]),
@@ -457,7 +527,7 @@ class TestRejectedToken(TokenRejectionTestCase):
 
         self.assertEqual(statuses, [401, None, 200])
 
-    def test_41_a_clock_set_back_still_discards_the_token(self):
+    def test_33_a_clock_set_back_still_discards_the_token(self):
         server = Server()
         client = self.open(server, age=0)
         self.clock.set(-500)
@@ -497,7 +567,7 @@ class TestRejectedToken(TokenRejectionTestCase):
             for name in "ab"
         ]
         client.batch_check(ClientBatchCheckRequest(checks=items))  # T1 at t=0
-        self.clock.set(100)
+        self.clock.set(AGE_GUARD)
         server.api_tokens.clear()
         # The model read is the next request to reach the server
         server.verdict = rejecting("T1", rejected_by_code)

@@ -62,8 +62,8 @@ MODEL = {
     ],
 }
 
-# For a token with expires_in 3600: age guard 30 s, refresh point at 2856 s
-AGE_GUARD = 30
+# For a token with expires_in 3600: age guard 300 s, refresh point at 2856 s
+AGE_GUARD = 300
 
 
 def response(body, status=200, headers=None):
@@ -110,9 +110,10 @@ class Server:
     raises.
     """
 
-    def __init__(self, accepts=("T1",), reject=rejected_by_code):
+    def __init__(self, accepts=("T1",), reject=rejected_by_code, expires_in=3600):
         self.accepts = set(accepts)
         self.reject = reject
+        self.expires_in = expires_in
         self.steps = []
         self.token_requests = 0
         self.api_calls = []  # (url, token)
@@ -130,7 +131,10 @@ class Server:
             self.token_requests += 1
             return response(
                 json.dumps(
-                    {"access_token": f"T{self.token_requests}", "expires_in": 3600}
+                    {
+                        "access_token": f"T{self.token_requests}",
+                        "expires_in": self.expires_in,
+                    }
                 )
             )
 
@@ -209,7 +213,7 @@ class TestTokenRejection(IsolatedAsyncioTestCase):
         await client.check(check_request())
         self.clock.advance(AGE_GUARD)
 
-    async def test_16_rejected_token_at_the_age_guard_is_replaced_and_resent(self):
+    async def test_13_rejected_token_at_the_age_guard_is_replaced_and_resent(self):
         for name, reject in (
             ("error code", rejected_by_code),
             ("challenge", rejected_by_challenge),
@@ -264,7 +268,7 @@ class TestTokenRejection(IsolatedAsyncioTestCase):
                     self.assertEqual(server.token_requests, 1)
                     self.assertEqual(self.oauth2._token_state.access_token, "T1")
 
-    async def test_17_token_within_the_age_guard_is_kept(self):
+    async def test_14_token_within_the_age_guard_is_kept(self):
         server = Server(accepts=())
         client = await self.open(server)
         with self.assertRaises(UnauthorizedException):
@@ -273,7 +277,7 @@ class TestTokenRejection(IsolatedAsyncioTestCase):
         self.assertEqual(server.tokens, ["T1"])
         self.assertEqual(self.oauth2._token_state.access_token, "T1")
 
-    async def test_19_a_kept_token_is_reused_once_the_server_accepts_it(self):
+    async def test_15_a_kept_token_is_reused_once_the_server_accepts_it(self):
         server = Server(accepts=())
         client = await self.open(server)
         with self.assertRaises(UnauthorizedException):
@@ -299,7 +303,7 @@ class TestTokenRejection(IsolatedAsyncioTestCase):
         self.assertEqual(server.tokens, ["T1"])
         self.assertEqual(self.oauth2._token_state.access_token, "T1")
 
-    async def test_18_age_guard_boundary(self):
+    async def test_14_age_guard_boundary(self):
         for age, resent in ((AGE_GUARD - 0.1, False), (AGE_GUARD, True)):
             with self.subTest(age=age):
                 server = Server(accepts=("T1", "T2"))
@@ -315,7 +319,77 @@ class TestTokenRejection(IsolatedAsyncioTestCase):
                         await client.check(check_request())
                     self.assertEqual(server.token_requests, 1)
 
-    async def test_20_second_rejection_goes_to_the_caller(self):
+    async def test_14_a_short_lived_token_has_a_proportionally_shorter_age_guard(
+        self,
+    ):
+        # A token with expires_in 60 has an age guard of 15 s
+        for age, resent in ((14.9, False), (15, True)):
+            with self.subTest(age=age):
+                server = Server(accepts=("T1", "T2"), expires_in=60)
+                client = await self.open(server)
+                await client.check(check_request())
+                self.clock.advance(age)
+                server.accepts = {"T2"}
+                if resent:
+                    self.assertTrue((await client.check(check_request())).allowed)
+                    self.assertEqual(server.token_requests, 2)
+                    self.assertEqual(server.tokens, ["T1", "T1", "T2"])
+                else:
+                    with self.assertRaises(UnauthorizedException):
+                        await client.check(check_request())
+                    self.assertEqual(server.token_requests, 1)
+                    self.assertEqual(server.tokens, ["T1", "T1"])
+                    self.assertEqual(self.oauth2._token_state.access_token, "T1")
+
+    async def test_15_a_token_rejected_for_four_minutes_is_kept_until_the_server_accepts_it(
+        self,
+    ):
+        server = Server(accepts=())
+        client = await self.open(server)
+
+        # OpenFGA's clock is 4 minutes behind the token's iat
+        elapsed = 0
+        for age in (0, 120, 239):
+            self.clock.advance(age - elapsed)
+            elapsed = age
+            with self.assertRaises(UnauthorizedException):
+                await client.check(check_request())
+            self.assertEqual(self.oauth2._token_state.access_token, "T1")
+
+        self.clock.advance(240 - elapsed)
+        server.accepts = {"T1"}
+        result = await client.check(check_request())
+
+        self.assertTrue(result.allowed)
+        self.assertEqual(server.token_requests, 1)
+        self.assertEqual(server.tokens, ["T1"] * 4)
+        self.assertEqual(self.oauth2._token_state.access_token, "T1")
+
+    async def test_15_a_token_rejected_for_six_minutes_is_replaced_at_the_age_guard(
+        self,
+    ):
+        server = Server(accepts=())
+        client = await self.open(server)
+
+        # OpenFGA's clock is 6 minutes behind the token's iat
+        elapsed = 0
+        for age in (0, 120, 299):
+            self.clock.advance(age - elapsed)
+            elapsed = age
+            with self.assertRaises(UnauthorizedException):
+                await client.check(check_request())
+            self.assertEqual(self.oauth2._token_state.access_token, "T1")
+
+        self.clock.advance(AGE_GUARD - elapsed)
+        server.accepts = {"T2"}
+        result = await client.check(check_request())
+
+        self.assertTrue(result.allowed)
+        self.assertEqual(server.token_requests, 2)
+        self.assertEqual(server.tokens, ["T1"] * 4 + ["T2"])
+        self.assertEqual(self.oauth2._token_state.access_token, "T2")
+
+    async def test_13_second_rejection_goes_to_the_caller(self):
         server = Server(accepts=())
         client = await self.open(server)
         server.steps = [lambda token: response('{"allowed": true}')]
@@ -344,7 +418,7 @@ class TestTokenRejection(IsolatedAsyncioTestCase):
         self.assertEqual(server.tokens, ["T1", "T1", "T2"])
         self.assertEqual(server.token_requests, 2)
 
-    async def test_21_parallel_rejections_make_one_exchange(self):
+    async def test_16_parallel_rejections_make_one_exchange(self):
         server = Server(accepts=("T1", "T2"))
         client = await self.open(server)
         await self.prime(client)
@@ -360,7 +434,7 @@ class TestTokenRejection(IsolatedAsyncioTestCase):
         self.assertEqual(server.tokens.count("T1"), 1 + 8)
         self.assertEqual(server.tokens.count("T2"), 8)
 
-    async def test_22_call_started_with_no_token_that_outlasts_the_age_guard(self):
+    async def test_16_call_started_with_no_token_that_outlasts_the_age_guard(self):
         server = Server(accepts=("T2",))
         client = await self.open(server)
         # The first request takes longer than the age guard of the token it carries
@@ -374,7 +448,7 @@ class TestTokenRejection(IsolatedAsyncioTestCase):
         self.assertEqual(server.token_requests, 2)
         self.assertEqual(server.tokens, ["T1", "T2"])
 
-    async def test_23_forbidden_keeps_the_token(self):
+    async def test_17_forbidden_keeps_the_token(self):
         server = Server()
         client = await self.open(server)
         await self.prime(client)
@@ -389,7 +463,7 @@ class TestTokenRejection(IsolatedAsyncioTestCase):
         self.assertEqual(server.tokens, ["T1", "T1"])
         self.assertEqual(self.oauth2._token_state.access_token, "T1")
 
-    async def test_23_unauthorized_without_a_rejection_signal_keeps_the_token(self):
+    async def test_13_unauthorized_without_a_rejection_signal_keeps_the_token(self):
         for name, error in (
             ("forbidden", lambda: unauthorized("forbidden")),
             ("bearer_token_missing", lambda: unauthorized("bearer_token_missing")),
@@ -414,7 +488,7 @@ class TestTokenRejection(IsolatedAsyncioTestCase):
                 self.assertEqual(server.tokens, ["T1", "T1"])
                 self.assertEqual(self.oauth2._token_state.access_token, "T1")
 
-    async def test_33_resend_happens_with_no_retries(self):
+    async def test_23_resend_happens_with_no_retries(self):
         server = Server(accepts=("T1", "T2"))
         client = await self.open(server, max_retry=0)
         await self.prime(client)
@@ -425,7 +499,7 @@ class TestTokenRejection(IsolatedAsyncioTestCase):
         self.assertTrue(response_.allowed)
         self.assertEqual(server.tokens, ["T1", "T1", "T2"])
 
-    async def test_33_resend_does_not_use_the_retry_budget(self):
+    async def test_23_resend_does_not_use_the_retry_budget(self):
         server = Server(accepts=("T1", "T2"))
         client = await self.open(server, max_retry=1)
         await self.prime(client)
@@ -459,7 +533,7 @@ class TestTokenRejection(IsolatedAsyncioTestCase):
             await client.check(check_request())
         self.assertEqual(server.tokens, ["T1", "T1"])
 
-    async def test_41_clock_set_back_discards_the_token(self):
+    async def test_33_clock_set_back_discards_the_token(self):
         server = Server(accepts=("T2",))
         client = await self.open(server)
         server.steps = [lambda token: response('{"allowed": true}')]

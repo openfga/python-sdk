@@ -82,7 +82,7 @@ SCRIPT = textwrap.dedent(
 
 
 class TestTokenExit(TestCase):
-    def test_31_process_exits_cleanly_after_a_failed_background_refresh(self):
+    def test_21_process_exits_cleanly_after_a_failed_background_refresh(self):
         result = subprocess.run(
             [sys.executable, "-c", SCRIPT],
             cwd=ROOT,

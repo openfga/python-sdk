@@ -8,8 +8,8 @@ from datetime import datetime, timedelta
 import aiohttp
 
 from openfga_sdk.configuration import Configuration
-from openfga_sdk.constants import MAX_BACKOFF_TIME_IN_SEC
-from openfga_sdk.credentials import Credentials, TokenRefreshConfiguration
+from openfga_sdk.constants import MAX_BACKOFF_TIME_IN_SEC, TOKEN_REFRESH_DEFAULT_RATIO
+from openfga_sdk.credentials import Credentials, _validate_token_refresh_ratio
 from openfga_sdk.exceptions import (
     AuthenticationError,
     RateLimitExceededError,
@@ -45,14 +45,14 @@ def _retrieve_exception(task: asyncio.Task) -> None:
 class OAuth2Client:
     def __init__(self, credentials: Credentials, configuration=None):
         self._credentials = credentials
-        self._refresh_config: TokenRefreshConfiguration = (
-            credentials.configuration.token_refresh_config
+        self._refresh_ratio: float = (
+            credentials.configuration.token_refresh_ratio
             if credentials is not None
             and credentials.configuration is not None
-            and credentials.configuration.token_refresh_config is not None
-            else TokenRefreshConfiguration()
+            and credentials.configuration.token_refresh_ratio is not None
+            else TOKEN_REFRESH_DEFAULT_RATIO
         )
-        self._refresh_config.validate()
+        _validate_token_refresh_ratio(self._refresh_ratio)
         self._token_state: _TokenState | None = None
         self._exchange: asyncio.Task[str] | None = None
         self._clock: Callable[[], datetime] = utc_now
@@ -148,7 +148,7 @@ class OAuth2Client:
             return t.access_token
 
         if t is not None and now < t.expires_at:
-            if t.is_retry and retry_inside_cutoff(t, now, self._refresh_config):
+            if t.is_retry and retry_inside_cutoff(t, now):
                 self._token_state = deferred_until_expiry(t)
             else:
                 self._start_or_join_exchange(client, background=True)
@@ -185,7 +185,7 @@ class OAuth2Client:
                 access_token,
                 expires_in,
                 received_at,
-                self._refresh_config,
+                self._refresh_ratio,
                 self._random,
             )
             self._retire()
@@ -193,7 +193,7 @@ class OAuth2Client:
             previous_state = self._token_state
             self._retire()
             now = self._clock()
-            state = backed_off(previous_state, now, self._refresh_config)
+            state = backed_off(previous_state, now)
             if state is not None:
                 self._token_state = state
             # Report real errors only, not cancellation, Ctrl-C or exit

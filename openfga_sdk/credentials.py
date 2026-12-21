@@ -2,16 +2,7 @@ import math
 
 from urllib.parse import urlparse, urlunparse
 
-from openfga_sdk.constants import (
-    TOKEN_REFRESH_DEFAULT_CUTOFF_IN_SEC,
-    TOKEN_REFRESH_DEFAULT_JITTER_RATIO,
-    TOKEN_REFRESH_DEFAULT_RATIO,
-    TOKEN_REFRESH_MAX_JITTER_RATIO,
-    TOKEN_REFRESH_MAX_RATIO,
-    TOKEN_REFRESH_MIN_CUTOFF_IN_SEC,
-    TOKEN_REFRESH_MIN_JITTER_RATIO,
-    TOKEN_REFRESH_MIN_RATIO,
-)
+from openfga_sdk.constants import TOKEN_REFRESH_MAX_RATIO, TOKEN_REFRESH_MIN_RATIO
 from openfga_sdk.exceptions import ApiValueError, FgaValidationException
 
 
@@ -30,111 +21,16 @@ def _is_number(value) -> bool:
     )
 
 
-class TokenRefreshConfiguration:
+def _validate_token_refresh_ratio(value) -> None:
     """
-    Configuration for background refresh of OAuth2 access tokens
-    :param ratio: Fraction of a token's usable lifetime after which a refresh starts, between 0.5 and 0.9. Default 0.8
-    :param jitter_ratio: Upper bound of a random fraction added to the ratio, between 0 and 0.4. Default 0.1
-    :param cutoff_in_sec: A failed refresh is not retried in the last this-many seconds of a token's life. Default 60
+    Raise if value is not a number within the accepted refresh ratio range
     """
-
-    def __init__(
-        self,
-        ratio: float | None = None,
-        jitter_ratio: float | None = None,
-        cutoff_in_sec: int | None = None,
+    if not _is_number(value) or not (
+        TOKEN_REFRESH_MIN_RATIO <= value <= TOKEN_REFRESH_MAX_RATIO
     ):
-        self.ratio = ratio
-        self.jitter_ratio = jitter_ratio
-        self.cutoff_in_sec = cutoff_in_sec
-
-    @staticmethod
-    def _check_ratio(value) -> None:
-        if not _is_number(value) or not (
-            TOKEN_REFRESH_MIN_RATIO <= value <= TOKEN_REFRESH_MAX_RATIO
-        ):
-            raise FgaValidationException(
-                f"TokenRefreshConfiguration.ratio must be a number between {TOKEN_REFRESH_MIN_RATIO:g} and {TOKEN_REFRESH_MAX_RATIO:g}"
-            )
-
-    @staticmethod
-    def _check_jitter_ratio(value) -> None:
-        if not _is_number(value) or not (
-            TOKEN_REFRESH_MIN_JITTER_RATIO <= value <= TOKEN_REFRESH_MAX_JITTER_RATIO
-        ):
-            raise FgaValidationException(
-                f"TokenRefreshConfiguration.jitter_ratio must be a number between {TOKEN_REFRESH_MIN_JITTER_RATIO:g} and {TOKEN_REFRESH_MAX_JITTER_RATIO:g}"
-            )
-
-    @staticmethod
-    def _check_cutoff_in_sec(value) -> None:
-        if (
-            not isinstance(value, int)
-            or isinstance(value, bool)
-            or value < TOKEN_REFRESH_MIN_CUTOFF_IN_SEC
-        ):
-            raise FgaValidationException(
-                f"TokenRefreshConfiguration.cutoff_in_sec must be an integer greater than or equal to {TOKEN_REFRESH_MIN_CUTOFF_IN_SEC}"
-            )
-
-    @property
-    def ratio(self):
-        """
-        Return the refresh ratio
-        """
-        return self._ratio
-
-    @ratio.setter
-    def ratio(self, value):
-        """
-        Update the refresh ratio, None resets it to the default
-        """
-        if value is None:
-            value = TOKEN_REFRESH_DEFAULT_RATIO
-        self._check_ratio(value)
-        self._ratio = value
-
-    @property
-    def jitter_ratio(self):
-        """
-        Return the jitter ratio
-        """
-        return self._jitter_ratio
-
-    @jitter_ratio.setter
-    def jitter_ratio(self, value):
-        """
-        Update the jitter ratio, None resets it to the default
-        """
-        if value is None:
-            value = TOKEN_REFRESH_DEFAULT_JITTER_RATIO
-        self._check_jitter_ratio(value)
-        self._jitter_ratio = value
-
-    @property
-    def cutoff_in_sec(self):
-        """
-        Return the retry cutoff in seconds
-        """
-        return self._cutoff_in_sec
-
-    @cutoff_in_sec.setter
-    def cutoff_in_sec(self, value):
-        """
-        Update the retry cutoff in seconds, None resets it to the default
-        """
-        if value is None:
-            value = TOKEN_REFRESH_DEFAULT_CUTOFF_IN_SEC
-        self._check_cutoff_in_sec(value)
-        self._cutoff_in_sec = value
-
-    def validate(self) -> None:
-        """
-        Re-check the stored values
-        """
-        self._check_ratio(self._ratio)
-        self._check_jitter_ratio(self._jitter_ratio)
-        self._check_cutoff_in_sec(self._cutoff_in_sec)
+        raise FgaValidationException(
+            f"CredentialConfiguration.token_refresh_ratio must be a number between {TOKEN_REFRESH_MIN_RATIO:g} and {TOKEN_REFRESH_MAX_RATIO:g}"
+        )
 
 
 class CredentialConfiguration:
@@ -146,7 +42,7 @@ class CredentialConfiguration:
     :param api_audience: API audience used for OAuth2
     :param api_issuer: API issuer used for OAuth2
     :param scopes: OAuth2 scopes to request, can be a list of strings or a space-separated string
-    :param token_refresh_config: Optional TokenRefreshConfiguration controlling background refresh of OAuth2 tokens
+    :param token_refresh_ratio: Optional fraction of a token's usable lifetime after which a background refresh starts, between 0.5 and 0.9. Default 0.8
     """
 
     def __init__(
@@ -157,7 +53,7 @@ class CredentialConfiguration:
         api_issuer: str | None = None,
         api_token: str | None = None,
         scopes: str | list[str] | None = None,
-        token_refresh_config: TokenRefreshConfiguration | None = None,
+        token_refresh_ratio: float | None = None,
     ):
         self._client_id = client_id
         self._client_secret = client_secret
@@ -165,7 +61,7 @@ class CredentialConfiguration:
         self._api_issuer = api_issuer
         self._api_token = api_token
         self._scopes = scopes
-        self.token_refresh_config = token_refresh_config
+        self.token_refresh_ratio = token_refresh_ratio
 
     @property
     def client_id(self):
@@ -252,22 +148,20 @@ class CredentialConfiguration:
         self._scopes = value
 
     @property
-    def token_refresh_config(self):
+    def token_refresh_ratio(self):
         """
-        Return the token refresh configuration
+        Return the token refresh ratio
         """
-        return self._token_refresh_config
+        return self._token_refresh_ratio
 
-    @token_refresh_config.setter
-    def token_refresh_config(self, value):
+    @token_refresh_ratio.setter
+    def token_refresh_ratio(self, value):
         """
-        Update the token refresh configuration
+        Update the token refresh ratio, None means the default
         """
-        if value is not None and not isinstance(value, TokenRefreshConfiguration):
-            raise FgaValidationException(
-                "CredentialConfiguration.token_refresh_config must be a TokenRefreshConfiguration"
-            )
-        self._token_refresh_config = value
+        if value is not None:
+            _validate_token_refresh_ratio(value)
+        self._token_refresh_ratio = value
 
 
 class Credentials:
@@ -393,5 +287,5 @@ class Credentials:
             # validate token issuer
             self._parse_issuer(self.configuration.api_issuer)
 
-            if self.configuration.token_refresh_config is not None:
-                self.configuration.token_refresh_config.validate()
+            if self.configuration.token_refresh_ratio is not None:
+                _validate_token_refresh_ratio(self.configuration.token_refresh_ratio)

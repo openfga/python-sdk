@@ -24,6 +24,10 @@ from openfga_sdk._version import USER_AGENT
 from openfga_sdk.constants import (
     TOKEN_AGE_GUARD_MAX_IN_SEC,
     TOKEN_EXPIRY_BUFFER_MAX_IN_SEC,
+    TOKEN_REFRESH_CUTOFF_LIFETIME_DIVISOR,
+    TOKEN_REFRESH_CUTOFF_MAX_IN_SEC,
+    TOKEN_REFRESH_CUTOFF_MIN_IN_SEC,
+    TOKEN_REFRESH_MAX_JITTER,
     TOKEN_REFRESH_MAX_RATIO,
 )
 from openfga_sdk.exceptions import AuthenticationError
@@ -32,7 +36,7 @@ from openfga_sdk.telemetry.attributes import TelemetryAttributes
 
 
 if TYPE_CHECKING:
-    from openfga_sdk.credentials import Credentials, TokenRefreshConfiguration
+    from openfga_sdk.credentials import Credentials
 
 
 logger = logging.getLogger(__name__)
@@ -45,6 +49,7 @@ class _TokenState:
     refresh_at: datetime
     expires_at: datetime
     age_guard: timedelta
+    cutoff: timedelta
     is_retry: bool = False
 
 
@@ -56,7 +61,7 @@ def new_token_state(
     access_token: str,
     expires_in: int,
     received_at: datetime,
-    config: TokenRefreshConfiguration,
+    ratio: float,
     rand: Callable[[], float] = random.random,
 ) -> _TokenState:
     """
@@ -66,25 +71,30 @@ def new_token_state(
     lifetime = timedelta(seconds=expires_in)
     buffer = min(timedelta(seconds=TOKEN_EXPIRY_BUFFER_MAX_IN_SEC), lifetime / 2)
     usable = lifetime - buffer
-    jitter_range = min(config.jitter_ratio, TOKEN_REFRESH_MAX_RATIO - config.ratio)
-    effective = config.ratio + rand() * jitter_range
+    jitter_range = min(TOKEN_REFRESH_MAX_JITTER, TOKEN_REFRESH_MAX_RATIO - ratio)
+    effective = ratio + rand() * jitter_range
     return _TokenState(
         access_token=access_token,
         received_at=received_at,
         refresh_at=received_at + usable * effective,
         expires_at=received_at + usable,
         age_guard=min(timedelta(seconds=TOKEN_AGE_GUARD_MAX_IN_SEC), usable / 2),
+        cutoff=max(
+            timedelta(seconds=TOKEN_REFRESH_CUTOFF_MIN_IN_SEC),
+            min(
+                timedelta(seconds=TOKEN_REFRESH_CUTOFF_MAX_IN_SEC),
+                usable / TOKEN_REFRESH_CUTOFF_LIFETIME_DIVISOR,
+            ),
+        ),
         is_retry=False,
     )
 
 
-def retry_inside_cutoff(
-    state: _TokenState, at: datetime, config: TokenRefreshConfiguration
-) -> bool:
+def retry_inside_cutoff(state: _TokenState, at: datetime) -> bool:
     """
-    Whether a retry at `at` would fall inside the last cutoff seconds of the token's life
+    Whether a retry at `at` would fall inside the token's retry cutoff before expiry
     """
-    return (state.expires_at - at).total_seconds() <= config.cutoff_in_sec
+    return state.expires_at - at <= state.cutoff
 
 
 def deferred_until_expiry(state: _TokenState) -> _TokenState:
@@ -94,9 +104,7 @@ def deferred_until_expiry(state: _TokenState) -> _TokenState:
     return dataclasses.replace(state, refresh_at=state.expires_at, is_retry=True)
 
 
-def backed_off(
-    state: _TokenState | None, now: datetime, config: TokenRefreshConfiguration
-) -> _TokenState | None:
+def backed_off(state: _TokenState | None, now: datetime) -> _TokenState | None:
     """
     State after a failed background refresh: retry at half the remaining time,
     or defer to expiry when that retry would fall inside the cutoff.
@@ -104,7 +112,7 @@ def backed_off(
     if state is None or now >= state.expires_at:
         return None
     nxt = now + (state.expires_at - now) / 2
-    if retry_inside_cutoff(state, nxt, config):
+    if retry_inside_cutoff(state, nxt):
         return deferred_until_expiry(state)
     return dataclasses.replace(state, refresh_at=nxt, is_retry=True)
 

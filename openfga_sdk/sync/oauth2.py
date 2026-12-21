@@ -10,8 +10,8 @@ from concurrent.futures import Future
 from datetime import datetime, timedelta
 
 from openfga_sdk.configuration import Configuration
-from openfga_sdk.constants import MAX_BACKOFF_TIME_IN_SEC
-from openfga_sdk.credentials import Credentials, TokenRefreshConfiguration
+from openfga_sdk.constants import MAX_BACKOFF_TIME_IN_SEC, TOKEN_REFRESH_DEFAULT_RATIO
+from openfga_sdk.credentials import Credentials, _validate_token_refresh_ratio
 from openfga_sdk.exceptions import (
     AuthenticationError,
     RateLimitExceededError,
@@ -58,14 +58,14 @@ if hasattr(os, "register_at_fork"):
 class OAuth2Client:
     def __init__(self, credentials: Credentials, configuration=None):
         self._credentials = credentials
-        self._refresh_config: TokenRefreshConfiguration = (
-            credentials.configuration.token_refresh_config
+        self._refresh_ratio: float = (
+            credentials.configuration.token_refresh_ratio
             if credentials is not None
             and credentials.configuration is not None
-            and credentials.configuration.token_refresh_config is not None
-            else TokenRefreshConfiguration()
+            and credentials.configuration.token_refresh_ratio is not None
+            else TOKEN_REFRESH_DEFAULT_RATIO
         )
-        self._refresh_config.validate()
+        _validate_token_refresh_ratio(self._refresh_ratio)
         self._token_state: _TokenState | None = None
         self._exchange: Future[str] | None = None
         self._lock = threading.Lock()
@@ -163,7 +163,7 @@ class OAuth2Client:
             if t is not None and now < t.refresh_at:
                 return t.access_token
             if t is not None and now < t.expires_at:
-                if t.is_retry and retry_inside_cutoff(t, now, self._refresh_config):
+                if t.is_retry and retry_inside_cutoff(t, now):
                     self._token_state = deferred_until_expiry(t)
                 else:
                     self._start_background_locked(client)
@@ -235,7 +235,7 @@ class OAuth2Client:
         """
         previous_state = self._token_state
         now = self._clock()
-        state = backed_off(previous_state, now, self._refresh_config)
+        state = backed_off(previous_state, now)
         if state is not None:
             self._token_state = state
         return previous_state, now
@@ -258,7 +258,7 @@ class OAuth2Client:
                     access_token,
                     expires_in,
                     received_at,
-                    self._refresh_config,
+                    self._refresh_ratio,
                     self._random,
                 )
                 self._retire_locked(future)
