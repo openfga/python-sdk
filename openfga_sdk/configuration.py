@@ -218,7 +218,7 @@ class Configuration:
             # use the default parameters
             self._retry_params = RetryParams()
 
-        self._timeout_millisec = timeout_millisec or 5000 * 60
+        self._timeout_millisec = timeout_millisec or 300_000
         # Token requests use this to tell an unset timeout from the default value
         self._timeout_millisec_set = timeout_millisec is not None
         self.follow_redirects = follow_redirects
