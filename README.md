@@ -232,7 +232,7 @@ credentials = Credentials(
 - After any `401`, including on streamed calls, the SDK gets a new token and resends the request once. It doesn't if the token is less than 5 minutes old (less for short tokens) or you set your own `Authorization` header. The resend doesn't count against `max_retry`.
 - Each token request attempt times out after 10 seconds, unless you set `timeout_millisec`, which then applies to each attempt instead.
 
-> **Note:** With the default ratio, a token of 3 minutes or less gets one background refresh, and a 5-minute token only sometimes gets a second (because of the random jitter). To give every 5-minute token a second try, set `token_refresh_ratio` to `0.7` or lower.
+> **Note:** With the default ratio, a token of 3 minutes or less gets one background refresh, and a 5-minute token usually gets a second, depending on the random jitter. To give every 5-minute token a second try, set `token_refresh_ratio` to `0.7` or lower.
 
 #### OAuth2 Client Credentials (Standard OAuth2)
 
