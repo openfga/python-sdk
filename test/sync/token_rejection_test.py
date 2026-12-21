@@ -24,6 +24,7 @@ from openfga_sdk.credentials import CredentialConfiguration, Credentials
 from openfga_sdk.exceptions import (
     AuthenticationError,
     ForbiddenException,
+    RateLimitExceededError,
     ServiceException,
     UnauthorizedException,
 )
@@ -36,7 +37,6 @@ from test.client.batch_check_merge_test import (
     API_URL,
     MODEL,
     MODEL_ID,
-    MODELS_URL,
     STORE_ID,
     TOKEN_URL,
 )
@@ -44,15 +44,15 @@ from test.sync.oauth2_test import WAIT, FakeClock, join_all, run_in_threads
 
 
 CHECK_URL = f"{API_URL}/stores/{STORE_ID}/check"
+BATCH_CHECK_URL = f"{API_URL}/stores/{STORE_ID}/batch-check"
 STREAMED_URL = f"{API_URL}/stores/{STORE_ID}/streamed-list-objects"
-# For a token with expires_in 3600: age guard 300 s, refresh point at 2856 s
-AGE_GUARD = 300
-
-INVALID_CLAIMS = json.dumps({"code": "invalid_claims", "message": "invalid claims"})
+MODEL_URL = f"{API_URL}/stores/{STORE_ID}/authorization-models/{MODEL_ID}"
 STREAMED_401_BODY = json.dumps(
     {"error": {"code": 16, "message": "invalid claims", "details": []}}
 )
-BEARER_INVALID_TOKEN = 'Bearer error="invalid_token", error_description="expired"'
+
+# For a token with expires_in 3600, the age guard is 300 s and the refresh point 2856 s
+AGE_GUARD = 300
 
 
 def response(body, status=200, headers=None):
@@ -65,17 +65,17 @@ def response(body, status=200, headers=None):
     return rest.RESTResponse(obj, obj.data)
 
 
-def unauthorized(body=INVALID_CLAIMS, www_authenticate=None):
-    headers = {"WWW-Authenticate": www_authenticate} if www_authenticate else None
+def unauthorized(code=None, headers=None):
+    body = json.dumps({"code": code, "message": "nope"}) if code else ""
     return UnauthorizedException(http_resp=response(body, 401, headers))
 
 
 def rejected_by_code():
-    return unauthorized(INVALID_CLAIMS)
+    return unauthorized("invalid_claims")
 
 
 def rejected_streamed():
-    return unauthorized(STREAMED_401_BODY)
+    return UnauthorizedException(http_resp=response(STREAMED_401_BODY, 401))
 
 
 def rejected_with_html():
@@ -93,11 +93,17 @@ def rejected_with_text():
 
 
 def rejected_by_challenge():
-    return unauthorized("", www_authenticate=BEARER_INVALID_TOKEN)
+    return unauthorized(
+        headers={"WWW-Authenticate": 'Bearer error="invalid_token", realm="fga"'}
+    )
 
 
 def forbidden(body='{"code": "forbidden"}'):
     return ForbiddenException(http_resp=response(body, 403))
+
+
+def rate_limited():
+    return RateLimitExceededError(http_resp=response("{}", 429))
 
 
 def server_error():
@@ -107,21 +113,25 @@ def server_error():
 class Server:
     """
     Fake token issuer and OpenFGA API in one. The issuer hands out T1, T2 and so on,
-    each with `expires_in`, and counts them in `token_requests`.
-    `token_endpoint_down` makes it answer 403 instead.
+    each with `expires_in`.
 
-    Each API call records its token in `api_tokens` and is decided by
-    `verdict(token, number)`, where `number` counts the API calls so far. The verdict
-    returns an exception to raise, or None to answer the call. `model_reads` counts
-    authorization model reads, and `batch_checks` records the token of each
-    BatchCheck call.
+    - `token_requests` counts every token request, 403 answers included, and `open`
+      resets it, while the async Server counts only the tokens issued and keeps the
+      one fetched by `prime`.
+    - `token_endpoint_down` makes the issuer answer 403.
+    - `api_tokens` lists the token of each API call.
+
+    Each API call is decided by `verdict(token, number)`, where `number` counts the
+    API calls so far. The verdict returns an exception to raise, or None to answer
+    the call. `model_reads` counts authorization model reads, and `batch_checks`
+    records the token of each BatchCheck call.
     """
 
     def __init__(self, verdict=None, expires_in=3600):
         self.expires_in = expires_in
         self.verdict = verdict or (lambda token, number: None)
-        self.token_endpoint_down = False
         self.token_requests = 0
+        self.token_endpoint_down = False
         self.issued = 0
         self.api_tokens = []
         self.model_reads = 0
@@ -154,11 +164,11 @@ class Server:
             return response('{"allowed": true}')
         if url == STREAMED_URL:
             return response('{"result": {"object": "document:1"}}')
-        if url.startswith(MODELS_URL):
+        if url == MODEL_URL:
             with self._lock:
                 self.model_reads += 1
             return response(json.dumps({"authorization_model": MODEL}))
-        if url.endswith("/batch-check"):
+        if url == BATCH_CHECK_URL:
             body = kwargs["body"]
             with self._lock:
                 self.batch_checks.append(token)
@@ -189,7 +199,7 @@ def configuration(max_retry=0):
                 api_audience="audience",
             ),
         ),
-        retry_params=RetryParams(max_retry=max_retry, min_wait_in_ms=1),
+        retry_params=RetryParams(max_retry=max_retry, min_wait_in_ms=0),
     )
 
 
@@ -235,18 +245,16 @@ class TokenRejectionTestCase(TestCase):
         return state.access_token if state else None
 
 
-def rejecting(token_name, error, from_number=1):
-    return lambda token, number: (
-        error() if token == token_name and number >= from_number else None
-    )
+def rejecting(token_name, error):
+    return lambda token, number: error() if token == token_name else None
 
 
 class TestRejectedToken(TokenRejectionTestCase):
     def test_13_every_401_past_the_age_guard_is_resent_once(self):
         responses = {
             "error code invalid_claims": rejected_by_code,
-            "error code forbidden": lambda: unauthorized('{"code": "forbidden"}'),
-            "no body": lambda: unauthorized(""),
+            "error code forbidden": lambda: unauthorized("forbidden"),
+            "no body": unauthorized,
             "no body and only a challenge": rejected_by_challenge,
             "an HTML body": rejected_with_html,
             "a plain-text body": rejected_with_text,
@@ -265,22 +273,40 @@ class TestRejectedToken(TokenRejectionTestCase):
                 self.assertEqual(self.token(), "T2")
 
     def test_an_overridden_authorization_header_is_not_blamed_on_the_token(self):
-        server = Server()
-        client = self.open(server)
-        api_client = client._api.api_client
         override = {"in": "header", "key": "Authorization", "value": "Bearer other"}
+        for request_auth, recovers in [(None, True), (override, False)]:
+            with self.subTest(overridden=request_auth is not None):
+                server = Server()
+                client = self.open(server)
+                server.verdict = lambda token, number: (
+                    None if token == "T2" else rejected_by_code()
+                )
 
-        for request_auth, expected in [(None, "T1"), (override, None)]:
-            headers = {}
-            used = api_client.update_params_for_auth(
-                headers,
-                [],
-                ["x"],
-                request_auth=request_auth,
-                oauth2_client=self.oauth2,
-            )
-            self.assertEqual(used, expected)
-        self.assertEqual(headers["Authorization"], "Bearer other")
+                def call():
+                    return client._api.api_client.call_api(
+                        "/stores/{store_id}/check",
+                        "POST",
+                        path_params={"store_id": STORE_ID},
+                        header_params={"Content-Type": "application/json"},
+                        body={"tuple_key": {}},
+                        response_types_map={200: "CheckResponse"},
+                        auth_settings=["x"],
+                        _return_http_data_only=True,
+                        _request_auth=request_auth,
+                        _oauth2_client=self.oauth2,
+                    )
+
+                if recovers:
+                    self.assertTrue(call().allowed)
+                    self.assertEqual(server.api_tokens, ["T1", "T2"])
+                    self.assertEqual(server.token_requests, 1)
+                    self.assertEqual(self.token(), "T2")
+                else:
+                    with self.assertRaises(UnauthorizedException):
+                        call()
+                    self.assertEqual(server.api_tokens, ["other"])
+                    self.assertEqual(server.token_requests, 0)
+                    self.assertEqual(self.token(), "T1")
 
     def test_14_a_young_token_is_kept_and_the_401_goes_to_the_caller(self):
         server = Server()
@@ -292,6 +318,17 @@ class TestRejectedToken(TokenRejectionTestCase):
 
         self.assertEqual(server.api_tokens, ["T1"])
         self.assertEqual(server.token_requests, 0)
+        self.assertEqual(self.token(), "T1")
+
+    def test_14_a_token_a_call_just_fetched_is_kept_too(self):
+        server = Server(rejecting("T1", rejected_by_code))
+        client = self.open(server, age=None)
+
+        with self.assertRaises(UnauthorizedException):
+            client.check(check_request())
+
+        self.assertEqual(server.api_tokens, ["T1"])
+        self.assertEqual(server.token_requests, 1)
         self.assertEqual(self.token(), "T1")
 
     def test_14_an_html_401_within_the_age_guard_reaches_the_caller_as_a_401(self):
@@ -324,17 +361,6 @@ class TestRejectedToken(TokenRejectionTestCase):
         self.assertEqual(server.api_tokens, ["T1", "T1"])
         self.assertEqual(self.token(), "T1")
 
-    def test_14_a_token_a_call_just_fetched_is_kept_too(self):
-        server = Server(rejecting("T1", rejected_by_code))
-        client = self.open(server, age=None)
-
-        with self.assertRaises(UnauthorizedException):
-            client.check(check_request())
-
-        self.assertEqual(server.api_tokens, ["T1"])
-        self.assertEqual(server.token_requests, 1)
-        self.assertEqual(self.token(), "T1")
-
     def test_empty_body_challenge_within_the_age_guard_is_kept(self):
         server = Server()
         client = self.open(server, age=10)
@@ -358,10 +384,12 @@ class TestRejectedToken(TokenRejectionTestCase):
                 if resent:
                     self.assertTrue(client.check(check_request()).allowed)
                     self.assertEqual(server.api_tokens, ["T1", "T2"])
+                    self.assertEqual(server.token_requests, 1)
                 else:
                     with self.assertRaises(UnauthorizedException):
                         client.check(check_request())
                     self.assertEqual(server.api_tokens, ["T1"])
+                    self.assertEqual(server.token_requests, 0)
 
     def test_14_a_short_lived_token_has_a_proportionally_shorter_age_guard(self):
         # A token with expires_in 60 has an age guard of 15 s
@@ -435,6 +463,7 @@ class TestRejectedToken(TokenRejectionTestCase):
 
         self.assertEqual(server.api_tokens, ["T1", "T2"])  # nothing sent a third time
         self.assertEqual(server.token_requests, 1)
+        # The new token is within its age guard, so it is kept
         self.assertEqual(self.token(), "T2")
 
     def test_empty_body_challenge_second_rejection_goes_to_the_caller(self):
@@ -450,7 +479,7 @@ class TestRejectedToken(TokenRejectionTestCase):
         self.assertEqual(server.token_requests, 1)
         self.assertEqual(self.token(), "T2")
 
-    def test_16_parallel_rejections_cause_one_exchange(self):
+    def test_16_parallel_rejections_make_one_exchange(self):
         barrier = threading.Barrier(4)
         server = Server()
         client = self.open(server)
@@ -473,22 +502,23 @@ class TestRejectedToken(TokenRejectionTestCase):
         self.assertEqual(self.token(), "T2")
         self.assertEqual(sorted(server.api_tokens), ["T1"] * 4 + ["T2"] * 4)
 
-    def test_16_a_rejection_after_the_guard_does_not_reuse_the_token_just_fetched(self):
+    def test_16_call_started_with_no_token_that_outlasts_the_age_guard(self):
         server = Server()
         client = self.open(server, age=None)
 
         def slow_rejection(token, number):
             if token == "T1":
-                self.clock.set(
-                    AGE_GUARD
-                )  # the request took long enough to age the token
+                # The first request takes longer than the age guard of the token it
+                # carries
+                self.clock.set(AGE_GUARD)
                 return rejected_by_code()
             return None
 
         server.verdict = slow_rejection
 
-        self.assertTrue(client.check(check_request()).allowed)
+        result = client.check(check_request())
 
+        self.assertTrue(result.allowed)
         self.assertEqual(server.token_requests, 2)
         self.assertEqual(server.api_tokens, ["T1", "T2"])
 
@@ -511,6 +541,33 @@ class TestRejectedToken(TokenRejectionTestCase):
                 self.assertEqual(server.token_requests, 0)
                 self.assertEqual(self.token(), "T1")
 
+    def test_23_resend_happens_with_no_retries(self):
+        server = Server()
+        client = self.open(server, max_retry=0)
+        server.verdict = rejecting("T1", rejected_by_code)
+
+        result = client.check(check_request())
+
+        self.assertTrue(result.allowed)
+        self.assertEqual(server.api_tokens, ["T1", "T2"])
+        self.assertEqual(server.token_requests, 1)
+
+    def test_23_resend_does_not_use_the_retry_budget(self):
+        plan = {1: rate_limited, 2: rejected_by_code, 3: rate_limited}
+        server = Server()
+        client = self.open(server, max_retry=1)
+        server.verdict = (
+            lambda token, number: plan[number]() if number in plan else None
+        )
+
+        result = client.check(check_request())
+
+        self.assertTrue(result.allowed)
+        # Each send has its own retry. It is 429 then 401, and after the resend 429
+        # then OK
+        self.assertEqual(server.api_tokens, ["T1", "T1", "T2", "T2"])
+        self.assertEqual(server.token_requests, 1)
+
     def test_a_failed_exchange_for_the_new_token_raises_the_authentication_error(self):
         server = Server()
         client = self.open(server)
@@ -523,63 +580,18 @@ class TestRejectedToken(TokenRejectionTestCase):
         self.assertEqual(server.api_tokens, ["T1"])
         self.assertIsNone(self.token())
 
-    def test_23_the_resend_happens_without_retries_and_keeps_both_budgets(self):
-        for max_retry, plan, expected in [
-            (0, {1: rejected_by_code}, [0, 1]),
-            (1, {1: server_error, 2: rejected_by_code, 3: server_error}, [0, 1, 2, 3]),
-        ]:
-            with self.subTest(max_retry=max_retry):
-                server = Server()
-                client = self.open(server, max_retry=max_retry)
-                counts = []
-
-                def record(attributes=None, **_):
-                    counts.append(
-                        attributes[TelemetryAttributes.http_request_resend_count]
-                    )
-
-                def verdict(token, number):
-                    return plan[number]() if number in plan else None
-
-                server.verdict = verdict
-                with patch.object(TelemetryMetrics, "request", side_effect=record):
-                    self.assertTrue(client.check(check_request()).allowed)
-
-                self.assertEqual(counts, expected)
-                self.assertEqual(server.api_tokens[-1], "T2")
-                self.assertEqual(server.token_requests, 1)
-
-    def test_a_network_error_attempt_carries_no_stale_response_attributes(self):
-        plan = {
-            1: rejected_by_code,
-            2: lambda: urllib3.exceptions.ProtocolError("down"),
-        }
-        server = Server()
-        client = self.open(server, max_retry=1)
-        statuses = []
-
-        def record(attributes=None, **_):
-            statuses.append(
-                attributes.get(TelemetryAttributes.http_response_status_code)
-            )
-
-        server.verdict = (
-            lambda token, number: plan[number]() if number in plan else None
-        )
-        with patch.object(TelemetryMetrics, "request", side_effect=record):
-            self.assertTrue(client.check(check_request()).allowed)
-
-        self.assertEqual(statuses, [401, None, 200])
-
     def test_33_a_clock_set_back_still_discards_the_token(self):
         server = Server()
         client = self.open(server, age=0)
         self.clock.set(-500)
         server.verdict = rejecting("T1", rejected_by_code)
 
-        self.assertTrue(client.check(check_request()).allowed)
+        result = client.check(check_request())
 
+        self.assertTrue(result.allowed)
         self.assertEqual(server.api_tokens, ["T1", "T2"])
+        self.assertEqual(server.token_requests, 1)
+        self.assertEqual(self.token(), "T2")
 
     def test_30_a_streamed_401_follows_the_same_rules(self):
         request = ClientListObjectsRequest(
@@ -680,7 +692,57 @@ class TestRejectedToken(TokenRejectionTestCase):
             self.assertEqual(server.api_tokens, ["T1"])
             self.assertEqual(self.token(), "T1")
 
-    def test_a_rejected_model_read_recovers_through_the_model_cache(self):
+    def test_resend_count_continues_across_the_resend(self):
+        cases = {
+            "no retries": (0, {1: rejected_by_code}),
+            "retry before the resend": (1, {1: rate_limited, 2: rejected_by_code}),
+            "retries before and after the resend": (
+                1,
+                {1: server_error, 2: rejected_by_code, 3: server_error},
+            ),
+        }
+        for name, (max_retry, plan) in cases.items():
+            with self.subTest(case=name):
+                server = Server()
+                client = self.open(server, max_retry=max_retry)
+                server.verdict = (
+                    lambda token, number: plan[number]() if number in plan else None
+                )
+                counts = []
+
+                def record(attributes=None, **_):
+                    counts.append(
+                        attributes[TelemetryAttributes.http_request_resend_count]
+                    )
+
+                with patch.object(TelemetryMetrics, "request", side_effect=record):
+                    self.assertTrue(client.check(check_request()).allowed)
+
+                self.assertEqual(counts, list(range(len(plan) + 1)))
+
+    def test_a_network_error_attempt_carries_no_stale_response_attributes(self):
+        plan = {
+            1: rejected_by_code,
+            2: lambda: urllib3.exceptions.ProtocolError("down"),
+        }
+        server = Server()
+        client = self.open(server, max_retry=1)
+        server.verdict = (
+            lambda token, number: plan[number]() if number in plan else None
+        )
+        statuses = []
+
+        def record(attributes=None, **_):
+            statuses.append(
+                attributes.get(TelemetryAttributes.http_response_status_code)
+            )
+
+        with patch.object(TelemetryMetrics, "request", side_effect=record):
+            self.assertTrue(client.check(check_request()).allowed)
+
+        self.assertEqual(statuses, [401, None, 200])
+
+    def test_model_cache_read_recovers_from_a_rejected_token(self):
         server = Server()
         client = self.open(server, age=None)
         items = [
@@ -705,6 +767,7 @@ class TestRejectedToken(TokenRejectionTestCase):
 
         self.assertEqual(len(result.result), 2)
         self.assertEqual(server.model_reads, 1)
+        self.assertEqual(server.batch_checks, ["T1", "T2"])
         self.assertEqual(server.api_tokens, ["T1", "T2", "T2"])
         self.assertEqual(server.token_requests, 2)
 
