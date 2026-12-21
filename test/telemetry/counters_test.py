@@ -19,7 +19,7 @@ def test_telemetry_counters_default_values():
     )
     assert (
         counters.fga_client_credentials_request.description
-        == "Total number of new token requests initiated using the Client Credentials flow."
+        == "Total number of token exchanges using the Client Credentials flow that returned a token."
     )
 
 
@@ -27,6 +27,9 @@ def test_telemetry_counters_credentials_request_failed():
     counter = TelemetryCounters.fga_client_credentials_request_failed
 
     assert counter.name == "fga-client.credentials.request.failed"
+    assert counter.description == (
+        "Total number of token exchanges using the Client Credentials flow that ended without a token."
+    )
     assert counter in TelemetryCounters.getAll()
 
 

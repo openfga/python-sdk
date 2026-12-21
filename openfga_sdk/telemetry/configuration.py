@@ -691,11 +691,11 @@ class TelemetryMetricsConfiguration(TelemetryMetricsConfigurationProtocol):
         Initialize a new instance of the `TelemetryMetricsConfiguration` class.
 
         :param config: A dictionary containing the configuration for the telemetry metrics.
-        :param fga_client_credentials_request: The `fga-client.credentials.request` counter collects the number of times a new token is requested using ClientCredentials.
+        :param fga_client_credentials_request: The `fga-client.credentials.request` counter collects the number of token exchanges using ClientCredentials that returned a token.
         :param fga_client_request_duration: The `fga-client.query.duration` histogram tracks how long requests take to complete from the client's perspective.
         :param fga_client_query_duration: The `fga-client.request.duration` histogram tracks how long requests take to process from the server's perspective.
         :param fga_client_request: The `fga-client.request` counter collects the number of requests made to the FGA server.
-        :param fga_client_credentials_request_failed: The `fga-client.credentials.request.failed` counter collects the number of token requests using ClientCredentials that failed after all retries.
+        :param fga_client_credentials_request_failed: The `fga-client.credentials.request.failed` counter collects the number of token exchanges using ClientCredentials that ended without a token.
         """
 
         # Instantiate with default state, and apply the incoming configuration, if one was provided

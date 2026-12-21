@@ -202,7 +202,7 @@ class TelemetryMetrics:
         configuration: TelemetryConfiguration | None = None,
     ) -> Counter:
         """
-        Record a client credentials request made by the client.
+        Record a client credentials token exchange that returned a token.
         """
         counter = self.counter(TelemetryCounters.fga_client_credentials_request)
 
@@ -239,7 +239,7 @@ class TelemetryMetrics:
         configuration: TelemetryConfiguration | None = None,
     ) -> Counter:
         """
-        Record a client credentials token request that failed after all retries.
+        Record a client credentials token exchange that ended without a token.
         """
         counter = self.counter(TelemetryCounters.fga_client_credentials_request_failed)
 
