@@ -2,7 +2,6 @@ import json
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from datetime import datetime, timezone
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -21,6 +20,7 @@ from openfga_sdk.exceptions import (
     UnauthorizedException,
     ValidationException,
 )
+from openfga_sdk.oauth2_common import utc_now
 from openfga_sdk.sync import rest
 from openfga_sdk.sync.api_client import ApiClient
 from openfga_sdk.sync.client.client import OpenFgaClient
@@ -72,7 +72,7 @@ def token_due_for_renewal_when_used(client):
     update_params_for_auth = ApiClient.update_params_for_auth
 
     def renewal_due(api_client, *args, **kwargs):
-        now = datetime.now(timezone.utc)
+        now = utc_now()
         oauth2_client._token_state = replace(
             oauth2_client._token_state, refresh_at=now, expires_at=now
         )

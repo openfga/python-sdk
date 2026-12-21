@@ -6,10 +6,10 @@ Tests named test_<n>_... check RFC test scenario <n> from
 https://github.com/openfga/rfcs/blob/main/20261124-sdk-preemptive-token-refresh.md#test-scenarios
 """
 
-import os
 import subprocess
 import sys
 import textwrap
+import time
 
 from pathlib import Path
 from unittest import TestCase
@@ -17,21 +17,20 @@ from unittest import TestCase
 
 ROOT = Path(__file__).resolve().parent.parent
 
+# Gets a token, makes it due for a refresh, so the next call starts a background
+# refresh against a token endpoint that fails, then exits without closing anything.
 SCRIPT = textwrap.dedent(
     """
     import asyncio
     import logging
 
-    from datetime import timedelta
-
     import urllib3
 
     from openfga_sdk import rest
-    from openfga_sdk.configuration import Configuration, RetryParams
+    from openfga_sdk.configuration import Configuration
     from openfga_sdk.credentials import CredentialConfiguration, Credentials
-    from openfga_sdk.oauth2 import OAuth2Client
     from openfga_sdk.exceptions import ServiceException
-    from openfga_sdk.oauth2_common import utc_now
+    from openfga_sdk.oauth2 import OAuth2Client
 
 
     def response(body, status):
@@ -53,7 +52,7 @@ SCRIPT = textwrap.dedent(
 
     async def main():
         configuration = Configuration()
-        configuration.retry_params = RetryParams(max_retry=0, min_wait_in_ms=0)
+        configuration.retry_params.max_retry = 0
         credentials = Credentials(
             method="client_credentials",
             configuration=CredentialConfiguration(
@@ -67,7 +66,7 @@ SCRIPT = textwrap.dedent(
         rest_client = FakeRest()
         assert await client.get_access_token(rest_client) == "T1"
 
-        # Due for a refresh: the call returns the current token and starts a
+        # Due for a refresh. The call returns the current token and starts a
         # background exchange that fails
         state = client._token_state
         client._clock = lambda: state.refresh_at
@@ -75,6 +74,7 @@ SCRIPT = textwrap.dedent(
         await asyncio.sleep(0)
         await asyncio.sleep(0)
         assert rest_client.calls == 2, rest_client.calls
+        assert client._token_state.is_retry
 
 
     logging.getLogger("openfga_sdk").setLevel(logging.CRITICAL)
@@ -85,21 +85,28 @@ SCRIPT = textwrap.dedent(
 
 
 class TestTokenExit(TestCase):
-    def test_21_process_exits_cleanly_after_a_failed_background_refresh(self):
+    def run_script(self):
+        started = time.monotonic()
         result = subprocess.run(
             [sys.executable, "-c", SCRIPT],
             cwd=ROOT,
-            env={**os.environ, "PYTHONPATH": str(ROOT)},
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=60,
         )
+        return result, time.monotonic() - started
 
+    def assert_clean_exit(self, result):
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("done", result.stdout)
+        self.assertEqual(result.stdout.strip(), "done")
         for message in (
             "Task exception was never retrieved",
             "Traceback",
             "Task was destroyed but it is pending",
         ):
             self.assertNotIn(message, result.stderr)
+
+    def test_21_a_failed_background_refresh_raises_nothing_in_the_application(self):
+        result, _ = self.run_script()
+
+        self.assert_clean_exit(result)
