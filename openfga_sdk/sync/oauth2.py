@@ -192,6 +192,13 @@ class OAuth2Client:
             return self._run_exchange(future, client, background=False)
         return future.result()
 
+    def get_authentication_header(self, client) -> dict[str, str]:
+        """
+        Return the Authorization header with a usable access token. Kept for
+        callers of the earlier API. get_access_token returns the token itself.
+        """
+        return {"Authorization": f"Bearer {self.get_access_token(client)}"}
+
     def discard_if_past_age_guard(self, access_token: str) -> bool:
         """
         Drop the stored token if it is the one that was rejected and is old enough.

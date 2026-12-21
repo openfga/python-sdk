@@ -155,6 +155,37 @@ class TestOAuth2Client(IsolatedAsyncioTestCase):
         await rest_client.close()
 
     @patch.object(rest.RESTClientObject, "request")
+    async def test_get_authentication_header_returns_the_bearer_header(
+        self, mock_request
+    ):
+        """
+        Test get_authentication_header returns the bearer header for the obtained token
+        """
+        response_body = """
+{
+  "expires_in": 120,
+  "access_token": "AABBCCDD"
+}
+        """
+        mock_request.return_value = mock_response(response_body, 200)
+
+        credentials = Credentials(
+            method="client_credentials",
+            configuration=CredentialConfiguration(
+                client_id="myclientid",
+                client_secret="mysecret",
+                api_issuer="issuer.fga.example",
+                api_audience="myaudience",
+            ),
+        )
+        rest_client = rest.RESTClientObject(Configuration())
+        client = OAuth2Client(credentials)
+        header = await client.get_authentication_header(rest_client)
+        self.assertEqual(header, {"Authorization": "Bearer AABBCCDD"})
+        mock_request.assert_called_once()
+        await rest_client.close()
+
+    @patch.object(rest.RESTClientObject, "request")
     async def test_get_authentication_obtain_client_credentials_failed(
         self, mock_request
     ):

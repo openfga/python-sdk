@@ -170,6 +170,13 @@ class OAuth2Client:
         task = self._start_or_join_exchange(client, background=False)
         return await asyncio.shield(task)
 
+    async def get_authentication_header(self, client) -> dict[str, str]:
+        """
+        Return the Authorization header with a usable access token. Kept for
+        callers of the earlier API. get_access_token returns the token itself.
+        """
+        return {"Authorization": f"Bearer {await self.get_access_token(client)}"}
+
     def _start_or_join_exchange(self, client, *, background: bool) -> asyncio.Task[str]:
         if self._exchange is not None and not self._exchange.done():
             return self._exchange
