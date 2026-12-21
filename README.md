@@ -219,20 +219,20 @@ credentials = Credentials(
         api_audience=FGA_API_AUDIENCE,
         client_id=FGA_CLIENT_ID,
         client_secret=FGA_CLIENT_SECRET,
-        # Fraction of the token's lifetime after which the background refresh starts
-        # optional, 0.5 to 0.9, default 0.8
-        token_refresh_ratio=0.5,
+        # Optional, 0.5 to 0.9, default 0.8: the fraction of the token's
+        # usable lifetime after which the background refresh starts
+        token_refresh_ratio=0.7,
     )
 )
 ```
 
-- `token_refresh_ratio` is optional and applies to both the sync and async clients. A value outside 0.5 to 0.9, NaN or a value that isn't a number raises `FgaValidationException` when the configuration is built or the client is created.
-- The SDK adds a random jitter of up to 0.1 to the ratio, so clients that started together don't refresh at the same moment. The ratio plus the jitter never passes 0.9.
-- If a refresh fails, the SDK keeps using the current token until it expires and retries after half of the remaining time. No retry is made in the token's last 15 to 60 seconds, depending on its lifetime. A failed refresh logs a warning on the `openfga_sdk` logger and is counted by the `fga-client.credentials.request.failed` metric.
-- If the server answers `401`, the SDK fetches a new token and resends the request once. This includes streamed calls, whose `401` arrives before the stream starts. It skips the `api_token` credentials method, your own `Authorization` header, and a token received too recently to be the cause, which is up to 5 minutes and less for short-lived tokens. The resend doesn't count against `max_retry`. Other error responses, including `403`, keep the token.
+- Applies to the sync and async clients. A value outside 0.5 to 0.9 raises `FgaValidationException`.
+- A random fractional jitter of up to 0.1 is added to the ratio for each token, never past 0.9.
+- If a refresh fails, the SDK keeps the current token until it expires and tries again at half the remaining time, but not in the token's last 15 to 60 seconds. A failed refresh logs a warning and is counted by `fga-client.credentials.request.failed`.
+- After any `401`, including on streamed calls, the SDK gets a new token and resends the request once. It doesn't if the token is less than 5 minutes old (less for short tokens) or you set your own `Authorization` header. The resend doesn't count against `max_retry`.
 - Each token request attempt times out after 10 seconds, unless you set `timeout_millisec`, which then applies to each attempt instead.
 
-> **Note:** With the defaults, a token of 180 seconds (3 minutes) or less gets one background refresh, and a token of 330 seconds (5.5 minutes) or more has room for a retry if that refresh fails. Between the two it depends on the jitter. To give every 5-minute token a retry, lower `token_refresh_ratio`, for example to `0.7`.
+> **Note:** With the default ratio, a token of 3 minutes or less gets one background refresh, and a 5-minute token only sometimes gets a second (because of the random jitter). To give every 5-minute token a second try, set `token_refresh_ratio` to `0.7` or lower.
 
 #### OAuth2 Client Credentials (Standard OAuth2)
 
