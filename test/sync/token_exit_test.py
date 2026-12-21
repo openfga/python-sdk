@@ -1,3 +1,8 @@
+"""
+RFC scenario 21. A failed background token refresh raises nothing in the application,
+and the process can exit without closing the client.
+"""
+
 import os
 import subprocess
 import sys

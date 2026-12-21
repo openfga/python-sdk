@@ -1,3 +1,8 @@
+"""
+On a 401 from the OpenFGA API, the SDK discards the token, gets a new one and resends
+the request once (RFC scenarios 13 to 17, 23 and 30 to 33).
+"""
+
 import json
 import threading
 
