@@ -420,17 +420,7 @@ class ApiClient:
 
                     time.sleep(wait_time_in_sec)
                     continue
-                if isinstance(e.body, (bytes, bytearray)):
-                    e.body = bytes(e.body).decode("utf-8", errors="replace")
-                response_type = response_types_map.get(e.status, None)
-                # Error responses can have no body, e.g. a 500 from a proxy in front of
-                # OpenFGA. Parsing "" would raise JSONDecodeError and
-                # hide the API error.
-                if response_type is not None and e.body:
-                    e.parsed_exception = self.__deserialize(
-                        json.loads(e.body), response_type
-                    )
-                    e.body = None
+                self._parse_error_body(e, response_types_map)
                 # Set operation name from telemetry attributes
                 if (
                     isinstance(e, ApiException)
@@ -461,17 +451,7 @@ class ApiClient:
                 time.sleep(min(random_time(retry, min_wait_in_ms), max_wait_in_sec))
                 continue
             except ApiException as e:
-                if isinstance(e.body, (bytes, bytearray)):
-                    e.body = bytes(e.body).decode("utf-8", errors="replace")
-                response_type = response_types_map.get(e.status, None)
-                # Error responses can have no body, e.g. a 401 from a gateway with only
-                # a WWW-Authenticate header. Parsing "" would raise JSONDecodeError and
-                # hide the API error.
-                if response_type is not None and e.body:
-                    e.parsed_exception = self.__deserialize(
-                        json.loads(e.body), response_type
-                    )
-                    e.body = None
+                self._parse_error_body(e, response_types_map)
 
                 _telemetry_attributes = TelemetryAttributes.fromResponse(
                     response=e,
@@ -559,6 +539,25 @@ class ApiClient:
                 return return_data
             else:
                 return (return_data, response_data.status, response_data.headers)
+
+    def _parse_error_body(self, e: ApiException, response_types_map) -> None:
+        """
+        Decode the body of an API error and parse it into e.parsed_exception when
+        its status has a response type. A body that is empty or not JSON, such as an
+        HTML page from a proxy or gateway, is kept as it is, so the API error still
+        reaches the caller.
+        """
+        if isinstance(e.body, (bytes, bytearray)):
+            e.body = bytes(e.body).decode("utf-8", errors="replace")
+        response_type = response_types_map.get(e.status, None)
+        if response_type is None or not e.body:
+            return
+        try:
+            parsed_body = json.loads(e.body)
+        except ValueError:
+            return
+        e.parsed_exception = self.__deserialize(parsed_body, response_type)
+        e.body = None
 
     def _parse_retry_after_header(self, headers) -> int:
         retry_after_header = headers.get(RETRY_AFTER_HEADER_NAME.lower())

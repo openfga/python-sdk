@@ -92,6 +92,20 @@ def rejected_streamed():
     return UnauthorizedException(http_resp=response(STREAMED_401_BODY, 401))
 
 
+def rejected_with_html():
+    return UnauthorizedException(
+        http_resp=response(
+            "<html><body><h1>401 Unauthorized</h1></body></html>",
+            401,
+            {"Content-Type": "text/html"},
+        )
+    )
+
+
+def rejected_with_text():
+    return UnauthorizedException(http_resp=response("Unauthorized", 401))
+
+
 def rejected_by_challenge():
     return unauthorized(
         headers={"WWW-Authenticate": 'Bearer error="invalid_token", realm="fga"'}
@@ -234,6 +248,8 @@ class TestTokenRejection(IsolatedAsyncioTestCase):
             ("error code forbidden", lambda: unauthorized("forbidden")),
             ("no body", unauthorized),
             ("no body and only a challenge", rejected_by_challenge),
+            ("an HTML body", rejected_with_html),
+            ("a plain-text body", rejected_with_text),
         ):
             with self.subTest(response=name):
                 server = Server(accepts=("T1", "T2"), reject=reject)
@@ -290,6 +306,18 @@ class TestTokenRejection(IsolatedAsyncioTestCase):
         client = await self.open(server)
         with self.assertRaises(UnauthorizedException):
             await client.check(check_request())
+        self.assertEqual(server.token_requests, 1)
+        self.assertEqual(server.tokens, ["T1"])
+        self.assertEqual(self.oauth2._token_state.access_token, "T1")
+
+    async def test_14_an_html_401_within_the_age_guard_reaches_the_caller_as_a_401(
+        self,
+    ):
+        server = Server(accepts=(), reject=rejected_with_html)
+        client = await self.open(server)
+        with self.assertRaises(UnauthorizedException) as raised:
+            await client.check(check_request())
+        self.assertIn("<html>", raised.exception.body)
         self.assertEqual(server.token_requests, 1)
         self.assertEqual(server.tokens, ["T1"])
         self.assertEqual(self.oauth2._token_state.access_token, "T1")
@@ -573,6 +601,23 @@ class TestTokenRejection(IsolatedAsyncioTestCase):
             self.assertEqual(server.token_requests, 1)
             self.assertEqual(server.tokens, ["T1", "T1"])
             self.assertEqual(self.oauth2._token_state.access_token, "T1")
+
+    async def test_30_a_streamed_401_with_an_html_body_is_resent(self):
+        request = ClientListObjectsRequest(
+            user="user:anne", relation="viewer", type="document"
+        )
+
+        server = Server(accepts=("T1", "T2"), reject=rejected_with_html)
+        client = await self.open(server)
+        await self.prime(client)
+        server.accepts = {"T2"}
+
+        results = [r.object async for r in client.streamed_list_objects(request)]
+
+        self.assertEqual(results, ["document:1"])
+        self.assertEqual(server.token_requests, 2)
+        self.assertEqual(server.tokens, ["T1", "T1", "T2"])
+        self.assertEqual(self.oauth2._token_state.access_token, "T2")
 
     async def test_31_execute_api_request_resends_once_on_a_401(self):
         for max_retry in (1, 0):

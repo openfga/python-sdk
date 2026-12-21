@@ -1767,6 +1767,48 @@ class TestOpenFgaApi(IsolatedAsyncioTestCase):
                     self.assertEqual(mock_request.call_count, 1)
 
     @patch.object(rest.RESTClientObject, "request")
+    async def test_error_with_a_non_json_body_raises_the_matching_exception(
+        self, mock_request
+    ):
+        """
+        A non-JSON error body raises the matching exception and is kept as is
+        """
+        html_body = "<html><body>Bad Gateway</body></html>"
+        configuration = self.configuration
+        configuration.store_id = store_id
+        configuration.retry_params.max_retry = 0
+
+        for status, cls in (
+            (400, ValidationException),
+            (401, UnauthorizedException),
+            (403, ForbiddenException),
+            (404, NotFoundException),
+            (409, ApiException),
+            (422, ApiException),
+        ):
+            with self.subTest(status=status):
+                mock_request.reset_mock()
+                mock_request.side_effect = cls(
+                    http_resp=http_mock_response(html_body, status)
+                )
+
+                async with openfga_sdk.ApiClient(configuration) as api_client:
+                    api_instance = open_fga_api.OpenFgaApi(api_client)
+                    body = CheckRequest(
+                        tuple_key=TupleKey(
+                            object="document:2021-budget",
+                            relation="reader",
+                            user="user:81684243-9356-4421-8fbf-a4f8d36aa31b",
+                        ),
+                    )
+                    with self.assertRaises(cls) as api_exception:
+                        await api_instance.check(body=body)
+                    self.assertIsNone(api_exception.exception.parsed_exception)
+                    self.assertEqual(api_exception.exception.status, status)
+                    self.assertEqual(api_exception.exception.body, html_body)
+                    self.assertEqual(mock_request.call_count, 1)
+
+    @patch.object(rest.RESTClientObject, "request")
     async def test_error_without_a_response_raises_the_matching_exception(
         self, mock_request
     ):

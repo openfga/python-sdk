@@ -75,6 +75,20 @@ def rejected_streamed():
     return unauthorized(STREAMED_401_BODY)
 
 
+def rejected_with_html():
+    return UnauthorizedException(
+        http_resp=response(
+            "<html><body><h1>401 Unauthorized</h1></body></html>",
+            401,
+            {"Content-Type": "text/html"},
+        )
+    )
+
+
+def rejected_with_text():
+    return UnauthorizedException(http_resp=response("Unauthorized", 401))
+
+
 def rejected_by_challenge():
     return unauthorized("", www_authenticate=BEARER_INVALID_TOKEN)
 
@@ -226,6 +240,8 @@ class TestRejectedToken(TokenRejectionTestCase):
             "error code forbidden": lambda: unauthorized('{"code": "forbidden"}'),
             "no body": lambda: unauthorized(""),
             "no body and only a challenge": rejected_by_challenge,
+            "an HTML body": rejected_with_html,
+            "a plain-text body": rejected_with_text,
         }
         for name, error in responses.items():
             with self.subTest(response=name):
@@ -266,6 +282,19 @@ class TestRejectedToken(TokenRejectionTestCase):
         with self.assertRaises(UnauthorizedException):
             client.check(check_request())
 
+        self.assertEqual(server.api_tokens, ["T1"])
+        self.assertEqual(server.token_requests, 0)
+        self.assertEqual(self.token(), "T1")
+
+    def test_14_an_html_401_within_the_age_guard_reaches_the_caller_as_a_401(self):
+        server = Server()
+        client = self.open(server, age=10)
+        server.verdict = rejecting("T1", rejected_with_html)
+
+        with self.assertRaises(UnauthorizedException) as raised:
+            client.check(check_request())
+
+        self.assertIn("<html>", raised.exception.body)
         self.assertEqual(server.api_tokens, ["T1"])
         self.assertEqual(server.token_requests, 0)
         self.assertEqual(self.token(), "T1")
@@ -572,6 +601,22 @@ class TestRejectedToken(TokenRejectionTestCase):
             self.assertEqual(server.token_requests, 0)
             self.assertEqual(server.api_tokens, ["T1"])
             self.assertEqual(self.token(), "T1")
+
+    def test_30_a_streamed_401_with_an_html_body_is_resent(self):
+        request = ClientListObjectsRequest(
+            user="user:anne", relation="viewer", type="document"
+        )
+
+        server = Server()
+        client = self.open(server)
+        server.verdict = rejecting("T1", rejected_with_html)
+
+        results = [r.object for r in client.streamed_list_objects(request)]
+
+        self.assertEqual(results, ["document:1"])
+        self.assertEqual(server.token_requests, 1)
+        self.assertEqual(server.api_tokens, ["T1", "T2"])
+        self.assertEqual(self.token(), "T2")
 
     def test_31_execute_api_request_resends_once_on_a_401(self):
         for max_retry in (1, 0):
