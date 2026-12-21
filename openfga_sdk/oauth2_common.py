@@ -27,7 +27,7 @@ from openfga_sdk.constants import (
     TOKEN_REFRESH_CUTOFF_LIFETIME_DIVISOR,
     TOKEN_REFRESH_CUTOFF_MAX_IN_SEC,
     TOKEN_REFRESH_CUTOFF_MIN_IN_SEC,
-    TOKEN_REFRESH_MAX_JITTER,
+    TOKEN_REFRESH_MAX_JITTER_RATIO,
     TOKEN_REFRESH_MAX_RATIO,
 )
 from openfga_sdk.exceptions import AuthenticationError
@@ -71,7 +71,7 @@ def new_token_state(
     lifetime = timedelta(seconds=expires_in)
     buffer = min(timedelta(seconds=TOKEN_EXPIRY_BUFFER_MAX_IN_SEC), lifetime / 2)
     usable = lifetime - buffer
-    jitter_range = min(TOKEN_REFRESH_MAX_JITTER, TOKEN_REFRESH_MAX_RATIO - ratio)
+    jitter_range = min(TOKEN_REFRESH_MAX_JITTER_RATIO, TOKEN_REFRESH_MAX_RATIO - ratio)
     effective = ratio + rand() * jitter_range
     return _TokenState(
         access_token=access_token,
