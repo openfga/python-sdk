@@ -84,7 +84,7 @@ TOKEN_REFRESH_MIN_RATIO: Final[float] = 0.5
 # Highest accepted refresh ratio, and ratio plus jitter never passes it.
 TOKEN_REFRESH_MAX_RATIO: Final[float] = 0.9
 
-# Largest random fraction added to the refresh ratio. Cut to 0.9 minus the ratio when the ratio is above 0.8.
+# Largest random fraction added to the refresh ratio. Cut to TOKEN_REFRESH_MAX_RATIO minus the ratio when the sum of ratio plus jitter would pass TOKEN_REFRESH_MAX_RATIO.
 TOKEN_REFRESH_MAX_JITTER_RATIO: Final[float] = 0.1
 
 # Shortest retry cutoff in seconds. A failed refresh is not retried this close to expiry.

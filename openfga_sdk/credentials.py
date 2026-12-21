@@ -42,7 +42,7 @@ class CredentialConfiguration:
     :param api_audience: API audience used for OAuth2
     :param api_issuer: API issuer used for OAuth2
     :param scopes: OAuth2 scopes to request, can be a list of strings or a space-separated string
-    :param token_refresh_ratio: Optional fraction of a token's usable lifetime after which a background refresh starts, between 0.5 and 0.9. Default 0.8
+    :param token_refresh_ratio: Optional fraction of a token's usable lifetime after which a background refresh starts, between TOKEN_REFRESH_MIN_RATIO and TOKEN_REFRESH_MAX_RATIO. Default TOKEN_REFRESH_DEFAULT_RATIO
     """
 
     def __init__(
