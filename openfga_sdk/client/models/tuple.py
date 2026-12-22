@@ -1,3 +1,5 @@
+from copy import deepcopy
+
 from openfga_sdk.models.relationship_condition import RelationshipCondition
 from openfga_sdk.models.tuple_key import TupleKey
 
@@ -18,6 +20,27 @@ class ClientTuple:
         self._relation = relation
         self._object = object
         self._condition = condition
+
+    @classmethod
+    def from_tuple_key(cls, key: TupleKey) -> "ClientTuple":
+        """Build an editable client tuple from a complete relationship key.
+
+        The condition and its nested context are copied so that edits do not
+        change the read result. For example, to prepare a write for another
+        document without carrying over the server timestamp::
+
+            item = ClientTuple.from_tuple_key(response.tuples[0].key)
+            item.object = "document:copy"
+            request = ClientWriteRequest(writes=[item])
+        """
+        condition = key.condition
+        if condition is not None:
+            condition = RelationshipCondition(
+                name=condition.name, context=deepcopy(condition.context)
+            )
+        return cls(
+            user=key.user, relation=key.relation, object=key.object, condition=condition
+        )
 
     def __eq__(self, other) -> bool:
         if (
