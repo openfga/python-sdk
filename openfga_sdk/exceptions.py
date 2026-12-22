@@ -13,11 +13,11 @@ from openfga_sdk.constants import RETRY_AFTER_HEADER_NAME
 
 # Specific FGA header to be parsed
 X_RATELIMIT_LIMIT = "x-ratelimit-limit"
-X_RATELIMIT_REMAINING = "x_ratelimit_remaining"
-X_RATELIMIT_RESET = "x_ratelimit_reset"
+X_RATELIMIT_REMAINING = "x-ratelimit-remaining"
+X_RATELIMIT_RESET = "x-ratelimit-reset"
 FGA_REQUEST_ID = "fga-request-id"
 FGA_QUERY_DURATION_MS = "fga-query-duration-ms"
-OPENFGA_AUTHORIZATION_MODEL_ID = "openfga_authorization_model_id"
+OPENFGA_AUTHORIZATION_MODEL_ID = "openfga-authorization-model-id"
 RETRY_AFTER = RETRY_AFTER_HEADER_NAME.lower()
 RESPONSE_HEADERS_TO_KEEP = [
     X_RATELIMIT_LIMIT,
