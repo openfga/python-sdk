@@ -7,6 +7,7 @@ import json
 
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 import urllib3
@@ -292,6 +293,16 @@ def test_parse_token_response_invalid(payload):
 def test_parse_token_response_bad_json():
     with pytest.raises(AuthenticationError):
         parse_token_response(response(b"nope", raw=True))
+
+
+def test_parse_token_response_json_recursion_limit():
+    raw = response(b"[]", raw=True)
+    # The decoder's nesting limit varies across Python versions and platforms.
+    with patch("openfga_sdk.oauth2_common.json.loads", side_effect=RecursionError):
+        with pytest.raises(AuthenticationError) as exc:
+            parse_token_response(raw)
+    assert exc.value.status == raw.status
+    assert exc.value.body == raw.data
 
 
 def test_backed_off_with_a_huge_cutoff_defers_to_expiry():

@@ -162,7 +162,7 @@ def parse_token_response(raw_response) -> tuple[str, int]:
         api_response = json.loads(raw_response.data)
         access_token = api_response["access_token"]
         expires_in = int(api_response["expires_in"])
-    except (KeyError, TypeError, ValueError, OverflowError):
+    except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
         raise AuthenticationError(http_resp=raw_response) from None
 
     if access_token and expires_in > 0:
