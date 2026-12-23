@@ -163,7 +163,7 @@ class Configuration:
     :param ssl_ca_cert: str - the path to a file of concatenated CA certificates
       in PEM format
     :param api_url: str - the URL of the FGA server
-    :param timeout_millisec: int | None - the default timeout in milliseconds for requests
+    :param timeout_millisec: int | None - the default timeout in milliseconds for requests. Token requests use DEFAULT_REQUEST_TIMEOUT_IN_MS per attempt unless this is set
     :param follow_redirects: bool - whether to follow HTTP redirects from the server.
       Defaults to True. When False, a 3xx response is raised as an ApiException.
     """
@@ -218,7 +218,9 @@ class Configuration:
             # use the default parameters
             self._retry_params = RetryParams()
 
-        self._timeout_millisec = timeout_millisec or 5000 * 60
+        self._timeout_millisec = timeout_millisec or 300_000
+        # Token requests use this to tell an unset timeout from the default value
+        self._timeout_millisec_set = timeout_millisec is not None
         self.follow_redirects = follow_redirects
         """Follow HTTP redirects returned by the server. When False, a 3xx
            response is raised as an ApiException instead of being followed.
@@ -765,6 +767,7 @@ class Configuration:
         Update timeout milliseconds
         """
         self._timeout_millisec = value
+        self._timeout_millisec_set = value is not None
 
     @property
     def headers(self) -> dict[str, str]:
