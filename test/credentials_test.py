@@ -1,9 +1,18 @@
+"""
+Tests named test_<n>_... check RFC test scenario <n> from
+https://github.com/openfga/rfcs/blob/main/20261124-sdk-preemptive-token-refresh.md#test-scenarios
+"""
+
 from unittest import IsolatedAsyncioTestCase
+
+import pytest
 
 import openfga_sdk
 
 from openfga_sdk.credentials import CredentialConfiguration, Credentials
-from openfga_sdk.exceptions import ApiValueError
+from openfga_sdk.exceptions import ApiValueError, FgaValidationException
+from openfga_sdk.oauth2 import OAuth2Client
+from openfga_sdk.sync.oauth2 import OAuth2Client as SyncOAuth2Client
 
 
 class TestCredentials(IsolatedAsyncioTestCase):
@@ -352,3 +361,109 @@ class TestCredentialsIssuer(IsolatedAsyncioTestCase):
         self.configuration.api_issuer = "https://issuer.fga.example:8080 "
         result = self.credentials._parse_issuer(self.configuration.api_issuer)
         self.assertEqual(result, "https://issuer.fga.example:8080/oauth/token")
+
+
+class TestCredentialConfigurationTokenRefreshRatio:
+    MESSAGE = "CredentialConfiguration.token_refresh_ratio must be a number between 0.5 and 0.9"
+
+    def _credentials(self, ratio):
+        return Credentials(
+            method="client_credentials",
+            configuration=CredentialConfiguration(
+                client_id="id",
+                client_secret="secret",
+                api_issuer="issuer.example.com",
+                token_refresh_ratio=ratio,
+            ),
+        )
+
+    def test_default_is_none(self):
+        assert CredentialConfiguration().token_refresh_ratio is None
+
+    @pytest.mark.parametrize("value", [0.5, 0.9, 0.75, 1 - 0.5])
+    def test_constructor_accepts(self, value):
+        assert (
+            CredentialConfiguration(token_refresh_ratio=value).token_refresh_ratio
+            == value
+        )
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            0.49,
+            0.91,
+            0,
+            1,
+            -1,
+            float("nan"),
+            float("inf"),
+            float("-inf"),
+            10**400,
+            -(10**400),
+            True,
+            False,
+            "0.8",
+        ],
+    )
+    def test_constructor_rejects(self, value):
+        with pytest.raises(FgaValidationException) as exc:
+            CredentialConfiguration(token_refresh_ratio=value)
+        assert self.MESSAGE in str(exc.value)
+
+    @pytest.mark.parametrize("value", [0.5, 0.9, 0.75])
+    def test_setter_accepts(self, value):
+        cfg = CredentialConfiguration()
+        cfg.token_refresh_ratio = value
+        assert cfg.token_refresh_ratio == value
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            0.49,
+            0.91,
+            0,
+            1,
+            -1,
+            float("nan"),
+            float("inf"),
+            float("-inf"),
+            10**400,
+            -(10**400),
+            True,
+            False,
+            "0.8",
+        ],
+    )
+    def test_setter_rejects_and_keeps_old_value(self, value):
+        cfg = CredentialConfiguration(token_refresh_ratio=0.6)
+        with pytest.raises(FgaValidationException) as exc:
+            cfg.token_refresh_ratio = value
+        assert self.MESSAGE in str(exc.value)
+        assert cfg.token_refresh_ratio == 0.6
+
+    def test_none_means_unset(self):
+        cfg = CredentialConfiguration(token_refresh_ratio=0.6)
+        cfg.token_refresh_ratio = None
+        assert cfg.token_refresh_ratio is None
+
+    @pytest.mark.parametrize("client_class", [OAuth2Client, SyncOAuth2Client])
+    def test_18_a_value_made_invalid_later_is_caught_by_the_client(self, client_class):
+        credentials = self._credentials(0.6)
+        credentials.configuration._token_refresh_ratio = 0.99
+        with pytest.raises(FgaValidationException):
+            client_class(credentials)
+
+    @pytest.mark.parametrize("client_class", [OAuth2Client, SyncOAuth2Client])
+    def test_19_an_unset_ratio_gives_the_default_to_the_client(self, client_class):
+        assert client_class(self._credentials(None))._refresh_ratio == 0.8
+        assert client_class(self._credentials(0.6))._refresh_ratio == 0.6
+
+    def test_validate_credentials_config_checks_the_ratio(self):
+        credentials = self._credentials(0.6)
+        credentials.validate_credentials_config()
+        credentials.configuration._token_refresh_ratio = 0.99
+        with pytest.raises(FgaValidationException):
+            credentials.validate_credentials_config()
+
+    def test_validate_credentials_config_without_a_ratio(self):
+        self._credentials(None).validate_credentials_config()

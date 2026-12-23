@@ -10,7 +10,12 @@ class TelemetryCounter(NamedTuple):
 class TelemetryCounters:
     fga_client_credentials_request: TelemetryCounter = TelemetryCounter(
         name="fga-client.credentials.request",
-        description="Total number of new token requests initiated using the Client Credentials flow.",
+        description="Total number of token exchanges using the Client Credentials flow that returned a token.",
+    )
+
+    fga_client_credentials_request_failed: TelemetryCounter = TelemetryCounter(
+        name="fga-client.credentials.request.failed",
+        description="Total number of token exchanges using the Client Credentials flow that ended without a token.",
     )
 
     fga_client_request: TelemetryCounter = TelemetryCounter(
@@ -40,6 +45,7 @@ class TelemetryCounters:
 
     _counters: list[TelemetryCounter] = [
         fga_client_credentials_request,
+        fga_client_credentials_request_failed,
         fga_client_request,
         fga_client_batch_check_checks_requested,
         fga_client_batch_check_checks_sent,

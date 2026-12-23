@@ -202,7 +202,7 @@ class TelemetryMetrics:
         configuration: TelemetryConfiguration | None = None,
     ) -> Counter:
         """
-        Record a client credentials request made by the client.
+        Record a client credentials token exchange that returned a token.
         """
         counter = self.counter(TelemetryCounters.fga_client_credentials_request)
 
@@ -222,6 +222,41 @@ class TelemetryMetrics:
                 attribute_filters = (
                     configuration.metrics.fga_client_credentials_request.getAttributes()
                 )
+
+            prepared_attributes = TelemetryAttributes.prepare(
+                attributes,
+                filter=attribute_filters,
+            )
+
+            counter.add(amount=value, attributes=prepared_attributes)  # type: ignore[arg-type]
+
+        return counter
+
+    def credentialsRequestFailed(
+        self,
+        value: int = 1,
+        attributes: dict[TelemetryAttribute, str | bool | int | float] | None = None,
+        configuration: TelemetryConfiguration | None = None,
+    ) -> Counter:
+        """
+        Record a client credentials token exchange that ended without a token.
+        """
+        counter = self.counter(TelemetryCounters.fga_client_credentials_request_failed)
+
+        if isMetricEnabled(
+            configuration, TelemetryCounters.fga_client_credentials_request_failed
+        ):
+            attribute_filters = None
+
+            if (
+                isinstance(configuration, TelemetryConfiguration)
+                and isinstance(configuration.metrics, TelemetryMetricsConfiguration)
+                and isinstance(
+                    configuration.metrics.fga_client_credentials_request_failed,
+                    TelemetryMetricConfiguration,
+                )
+            ):
+                attribute_filters = configuration.metrics.fga_client_credentials_request_failed.getAttributes()
 
             prepared_attributes = TelemetryAttributes.prepare(
                 attributes,

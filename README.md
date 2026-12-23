@@ -205,6 +205,35 @@ async def main():
 
 > **Note:** `api_issuer` accepts either a hostname (e.g., `issuer.fga.example`, which defaults to `https://<hostname>/oauth/token`) or a full token endpoint URL (e.g., `https://oauth.fga.example/token`). Use the full URL when your OAuth2 provider uses a non-standard token endpoint path.
 
+##### Token Refresh
+
+The SDK refreshes the token in the background before it expires, so API calls don't wait for a new token while the stored token is still valid. The first call and a call after expiry still wait for a token request. Idle clients make no requests, and concurrent calls share one.
+
+```python
+from openfga_sdk.credentials import Credentials, CredentialConfiguration
+
+credentials = Credentials(
+    method='client_credentials',
+    configuration=CredentialConfiguration(
+        api_issuer=FGA_API_TOKEN_ISSUER,
+        api_audience=FGA_API_AUDIENCE,
+        client_id=FGA_CLIENT_ID,
+        client_secret=FGA_CLIENT_SECRET,
+        # Optional, 0.5 to 0.9, default 0.8: the fraction of the token's
+        # usable lifetime after which the background refresh starts
+        token_refresh_ratio=0.7,
+    )
+)
+```
+
+- Applies to the sync and async clients. A value outside 0.5 to 0.9 raises `FgaValidationException`.
+- A random fractional jitter of up to 0.1 is added to the ratio for each token, never past 0.9.
+- If a refresh fails, the SDK keeps the current token until it expires and tries again at half the remaining time, but not in the token's last 15 to 60 seconds. A failed refresh logs a warning and is counted by `fga-client.credentials.request.failed`.
+- After any `401`, including on streamed calls, the SDK gets a new token and resends the request once. It doesn't if the token is less than 5 minutes old (less for short tokens). The resend doesn't count against `max_retry`.
+- Each token request attempt times out after 10 seconds, unless you set `timeout_millisec`, which then applies to each attempt instead.
+
+> **Note:** With the default ratio, a token of 3 minutes or less gets one background refresh, and a 5-minute token usually gets a second, depending on the random jitter. To give every 5-minute token a second try, set `token_refresh_ratio` to `0.7` or lower.
+
 #### OAuth2 Client Credentials (Standard OAuth2)
 
 For OAuth2 providers that use `scope` instead of `audience`:
@@ -989,7 +1018,7 @@ response = await fga_client.batch_check(ClientBatchCheckRequest(checks=checks), 
 The option is off by default.
 
 - Set `merge_equivalent_checks` to `False` or `None` to leave it off. Values other than `True`, `False`, or `None` fail validation.
-- Set an authorization model ID and use credentials that can read the model. A missing model or store, a model read that returns 401 or 403, or failure to obtain an access token fails the batch before sending any checks.
+- Set an authorization model ID and use credentials that can read the model. A missing model or store, a model read that returns 403 or still returns 401 after the single resend, or failure to obtain an access token fails the batch before sending any checks.
 - Reuse the client to avoid extra model reads. Each client caches up to 32 models, evicts the least recently used model when the cache is full, and reads an evicted model again when needed. Concurrent calls for the same uncached model share one read using the headers from the call that started it.
 - If a model read times out or returns an error such as 429 or 5xx, the SDK logs a warning and sends the checks unmerged. It skips retries for that read and tries again the next time it needs the model.
 - Provide unique correlation IDs that match `^[\w\d-]{1,36}$` (ASCII), or leave them unset and let the SDK generate them.

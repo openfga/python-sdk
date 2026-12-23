@@ -1,6 +1,7 @@
 from urllib.parse import urlparse, urlunparse
 
-from openfga_sdk.exceptions import ApiValueError
+from openfga_sdk.constants import TOKEN_REFRESH_MAX_RATIO, TOKEN_REFRESH_MIN_RATIO
+from openfga_sdk.exceptions import ApiValueError, FgaValidationException
 
 
 def none_or_empty(value):
@@ -8,6 +9,23 @@ def none_or_empty(value):
     Return true if value is either none or empty string
     """
     return value is None or value == ""
+
+
+def _is_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _validate_token_refresh_ratio(value) -> None:
+    """
+    Raise if value is not a number within the accepted refresh ratio range
+    """
+    if not _is_number(value) or not (
+        # This check fails if value is NaN
+        TOKEN_REFRESH_MIN_RATIO <= value <= TOKEN_REFRESH_MAX_RATIO
+    ):
+        raise FgaValidationException(
+            f"CredentialConfiguration.token_refresh_ratio must be a number between {TOKEN_REFRESH_MIN_RATIO:g} and {TOKEN_REFRESH_MAX_RATIO:g}"
+        )
 
 
 class CredentialConfiguration:
@@ -19,6 +37,7 @@ class CredentialConfiguration:
     :param api_audience: API audience used for OAuth2
     :param api_issuer: API issuer used for OAuth2
     :param scopes: OAuth2 scopes to request, can be a list of strings or a space-separated string
+    :param token_refresh_ratio: Optional fraction of a token's usable lifetime after which a background refresh starts, between TOKEN_REFRESH_MIN_RATIO and TOKEN_REFRESH_MAX_RATIO. Default TOKEN_REFRESH_DEFAULT_RATIO
     """
 
     def __init__(
@@ -29,6 +48,7 @@ class CredentialConfiguration:
         api_issuer: str | None = None,
         api_token: str | None = None,
         scopes: str | list[str] | None = None,
+        token_refresh_ratio: float | None = None,
     ):
         self._client_id = client_id
         self._client_secret = client_secret
@@ -36,6 +56,7 @@ class CredentialConfiguration:
         self._api_issuer = api_issuer
         self._api_token = api_token
         self._scopes = scopes
+        self.token_refresh_ratio = token_refresh_ratio
 
     @property
     def client_id(self):
@@ -120,6 +141,22 @@ class CredentialConfiguration:
         Update the scopes
         """
         self._scopes = value
+
+    @property
+    def token_refresh_ratio(self):
+        """
+        Return the token refresh ratio
+        """
+        return self._token_refresh_ratio
+
+    @token_refresh_ratio.setter
+    def token_refresh_ratio(self, value):
+        """
+        Update the token refresh ratio, None means the default
+        """
+        if value is not None:
+            _validate_token_refresh_ratio(value)
+        self._token_refresh_ratio = value
 
 
 class Credentials:
@@ -244,3 +281,6 @@ class Credentials:
 
             # validate token issuer
             self._parse_issuer(self.configuration.api_issuer)
+
+            if self.configuration.token_refresh_ratio is not None:
+                _validate_token_refresh_ratio(self.configuration.token_refresh_ratio)
