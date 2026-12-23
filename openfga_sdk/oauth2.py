@@ -235,7 +235,13 @@ class OAuth2Client:
         return access_token
 
     def _retire(self) -> None:
-        if self._exchange is asyncio.current_task():
+        try:
+            current = asyncio.current_task()
+        except RuntimeError:
+            # There is no running loop when the task is being closed after its
+            # loop was closed, and there is nothing left to retire then
+            return
+        if self._exchange is current:
             self._exchange = None
 
     def discard_if_past_age_guard(self, access_token: str) -> bool:

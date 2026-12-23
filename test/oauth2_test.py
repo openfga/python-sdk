@@ -8,6 +8,7 @@ import gc
 import http.server
 import logging
 import ssl
+import sys
 import threading
 import unittest
 
@@ -1794,6 +1795,44 @@ class TestTokenLifecycle(IsolatedAsyncioTestCase):
         gc.collect()
         await settle()
         self.assertEqual(loop_errors, [])
+
+    async def test_a_refresh_left_running_when_its_loop_closes_is_dropped_quietly(self):
+        reported = []
+
+        def scenario():
+            # The test's own loop already runs in this thread, so use another
+            async def leave_a_refresh_running():
+                client = make_client()
+                rest_client = FakeRest(token_ok("T1"), token_ok("T2"))
+                await client.get_access_token(rest_client)
+                client._clock.advance(REFRESH)
+                rest_client.gate = asyncio.Event()
+                await client.get_access_token(rest_client)
+                await settle()
+                self.assertIsNotNone(client._exchange)
+                return client
+
+            loop = asyncio.new_event_loop()
+            client = loop.run_until_complete(leave_a_refresh_running())
+            # The loop closes without client.close(), leaving the refresh pending
+            loop.close()
+            del client
+            gc.collect()
+
+        previous_hook = sys.unraisablehook
+        sys.unraisablehook = reported.append
+        try:
+            thread = threading.Thread(target=scenario)
+            thread.start()
+            thread.join()
+            gc.collect()
+        finally:
+            sys.unraisablehook = previous_hook
+
+        retire_errors = [
+            report for report in reported if isinstance(report.exc_value, RuntimeError)
+        ]
+        self.assertEqual(retire_errors, [])
 
     async def test_close_does_not_swallow_cancellation_of_its_caller(self):
         client = make_client()
