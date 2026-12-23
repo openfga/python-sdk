@@ -20,6 +20,7 @@ def _validate_token_refresh_ratio(value) -> None:
     Raise if value is not a number within the accepted refresh ratio range
     """
     if not _is_number(value) or not (
+        # This check fails if value is NaN
         TOKEN_REFRESH_MIN_RATIO <= value <= TOKEN_REFRESH_MAX_RATIO
     ):
         raise FgaValidationException(
