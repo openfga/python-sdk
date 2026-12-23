@@ -1,15 +1,174 @@
+from __future__ import annotations
+
+import dataclasses
+import json
+import logging
 import math
 import random
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+from typing import TYPE_CHECKING
+
+import urllib3
+
+from openfga_sdk._version import USER_AGENT
+from openfga_sdk.constants import (
+    TOKEN_AGE_GUARD_MAX_IN_SEC,
+    TOKEN_EXPIRY_BUFFER_MAX_IN_SEC,
+    TOKEN_REFRESH_CUTOFF_LIFETIME_DIVISOR,
+    TOKEN_REFRESH_CUTOFF_MAX_IN_SEC,
+    TOKEN_REFRESH_CUTOFF_MIN_IN_SEC,
+    TOKEN_REFRESH_MAX_JITTER_RATIO,
+    TOKEN_REFRESH_MAX_RATIO,
+)
+from openfga_sdk.exceptions import AuthenticationError
+from openfga_sdk.telemetry.attributes import TelemetryAttributes
 
 
-@dataclass(frozen=True)
+if TYPE_CHECKING:
+    from openfga_sdk.credentials import Credentials
+
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
 class _TokenState:
     access_token: str
-    expiry_time: datetime
-    expiry_buffer: float
+    received_at: datetime
+    refresh_at: datetime
+    expires_at: datetime
+    age_guard: timedelta
+    cutoff: timedelta
+    is_retry: bool = False
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def new_token_state(
+    access_token: str,
+    expires_in: int,
+    received_at: datetime,
+    ratio: float,
+    rand: Callable[[], float] = random.random,
+) -> _TokenState:
+    """
+    Build the state for a freshly received token. OverflowError propagates
+    for an absurdly large expires_in.
+    """
+    lifetime = timedelta(seconds=expires_in)
+    buffer = min(timedelta(seconds=TOKEN_EXPIRY_BUFFER_MAX_IN_SEC), lifetime / 2)
+    usable = lifetime - buffer
+    jitter_range = min(TOKEN_REFRESH_MAX_JITTER_RATIO, TOKEN_REFRESH_MAX_RATIO - ratio)
+    effective = ratio + rand() * jitter_range
+    return _TokenState(
+        access_token=access_token,
+        received_at=received_at,
+        refresh_at=received_at + usable * effective,
+        expires_at=received_at + usable,
+        age_guard=min(timedelta(seconds=TOKEN_AGE_GUARD_MAX_IN_SEC), usable / 2),
+        cutoff=max(
+            timedelta(seconds=TOKEN_REFRESH_CUTOFF_MIN_IN_SEC),
+            min(
+                timedelta(seconds=TOKEN_REFRESH_CUTOFF_MAX_IN_SEC),
+                usable / TOKEN_REFRESH_CUTOFF_LIFETIME_DIVISOR,
+            ),
+        ),
+        is_retry=False,
+    )
+
+
+def retry_inside_cutoff(state: _TokenState, at: datetime) -> bool:
+    """
+    Whether a retry at `at` would fall inside the token's retry cutoff before expiry
+    """
+    return state.expires_at - at <= state.cutoff
+
+
+def deferred_until_expiry(state: _TokenState) -> _TokenState:
+    """
+    Stop background retries: the next refresh is only due when the token expires
+    """
+    return dataclasses.replace(state, refresh_at=state.expires_at, is_retry=True)
+
+
+def backed_off(state: _TokenState | None, now: datetime) -> _TokenState | None:
+    """
+    State after a failed background refresh: retry at half the remaining time,
+    or defer to expiry when that retry would fall inside the cutoff.
+    """
+    if state is None or now >= state.expires_at:
+        return None
+    nxt = now + (state.expires_at - now) / 2
+    if retry_inside_cutoff(state, nxt):
+        return deferred_until_expiry(state)
+    return dataclasses.replace(state, refresh_at=nxt, is_retry=True)
+
+
+def build_token_request(
+    credentials: Credentials,
+) -> tuple[str, dict[str, str], urllib3.response.HTTPHeaderDict]:
+    """
+    Build the token URL, form parameters and headers for a client credentials request
+    """
+    configuration = credentials.configuration
+
+    token_url = credentials._parse_issuer(configuration.api_issuer)
+
+    post_params = {
+        "client_id": configuration.client_id,
+        "client_secret": configuration.client_secret,
+        "grant_type": "client_credentials",
+    }
+
+    if configuration.api_audience is not None and configuration.api_audience.strip():
+        post_params["audience"] = configuration.api_audience
+
+    # Add scope parameter if scopes are configured
+    if configuration.scopes is not None:
+        if isinstance(configuration.scopes, list):
+            scope_str = " ".join(
+                s.strip() for s in configuration.scopes if s and s.strip()
+            )
+        else:
+            scope_str = (
+                configuration.scopes.strip()
+                if isinstance(configuration.scopes, str)
+                else ""
+            )
+        if scope_str:
+            post_params["scope"] = scope_str
+
+    headers = urllib3.response.HTTPHeaderDict(
+        {
+            "Accept": "application/json",
+            "Content-Type": "application/x-www-form-urlencoded",
+            "User-Agent": USER_AGENT,
+        }
+    )
+
+    return token_url, post_params, headers
+
+
+def parse_token_response(raw_response) -> tuple[str, int]:
+    """
+    Extract (access_token, expires_in) from a successful token response
+    """
+    try:
+        api_response = json.loads(raw_response.data)
+    except Exception:
+        # 2xx body isn't JSON
+        raise AuthenticationError(http_resp=raw_response)
+
+    if api_response.get("expires_in") and api_response.get("access_token"):
+        return api_response.get("access_token"), int(api_response.get("expires_in"))
+
+    # 2xx without a usable access_token or expires_in
+    raise AuthenticationError(http_resp=raw_response)
 
 
 def jitter(loop_count, min_wait_in_ms):
@@ -22,3 +181,40 @@ def jitter(loop_count, min_wait_in_ms):
     if maximum <= minimum:
         return minimum / 1000
     return random.randrange(minimum, maximum) / 1000
+
+
+def record_token_metric(counter, client_id, configuration) -> None:
+    """
+    Record a token request metric. A failure to record it is logged and ignored.
+    """
+    try:
+        counter(
+            attributes={TelemetryAttributes.fga_client_request_client_id: client_id},
+            configuration=configuration,
+        )
+    except Exception:
+        logger.debug("Could not record token request metric", exc_info=True)
+
+
+def warn_background_failure(
+    log: logging.Logger,
+    err: BaseException,
+    previous_state: _TokenState | None,
+    now: datetime,
+) -> None:
+    """
+    Log one warning for a failed background refresh, with the time the current
+    token has left.
+    """
+    remaining = (
+        max(0.0, (previous_state.expires_at - now).total_seconds())
+        if previous_state is not None
+        else 0.0
+    )
+    log.warning(
+        "Background token refresh failed (%s: %s); "
+        "current token expires in %.1f seconds",
+        type(err).__name__,
+        err,
+        remaining,
+    )
