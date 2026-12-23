@@ -16,8 +16,13 @@ from unittest.mock import Mock, call, patch
 import urllib3
 
 from openfga_sdk._version import USER_AGENT
+from openfga_sdk.client import ClientConfiguration
+from openfga_sdk.client.models.check_request import ClientCheckRequest
 from openfga_sdk.configuration import Configuration, RetryParams
-from openfga_sdk.constants import TOKEN_REFRESH_DEFAULT_RATIO
+from openfga_sdk.constants import (
+    TOKEN_EXPIRY_BUFFER_MAX_IN_SEC,
+    TOKEN_REFRESH_DEFAULT_RATIO,
+)
 from openfga_sdk.credentials import (
     CredentialConfiguration,
     Credentials,
@@ -29,7 +34,7 @@ from openfga_sdk.exceptions import (
     ServiceException,
 )
 from openfga_sdk.oauth2_common import new_token_state, utc_now
-from openfga_sdk.sync import rest
+from openfga_sdk.sync import OpenFgaClient, rest
 from openfga_sdk.sync.oauth2 import OAuth2Client
 from openfga_sdk.telemetry.metrics import TelemetryMetrics
 
@@ -1695,6 +1700,61 @@ class TestTelemetryAndLogging(TokenLifecycleTestCase):
         self.assertEqual(client._refresh_ratio, 0.5)
         with self.assertRaises(FgaValidationException):
             OAuth2Client(_credentials_with_invalid_ratio())
+
+    def test_the_configured_ratio_sets_the_refresh_point(self):
+        expires_in = 3600
+        usable = expires_in - min(TOKEN_EXPIRY_BUFFER_MAX_IN_SEC, expires_in / 2)
+        for ratio, expected_ratio in [
+            (0.5, 0.5),
+            (0.7, 0.7),
+            (0.9, 0.9),
+            (None, TOKEN_REFRESH_DEFAULT_RATIO),
+        ]:
+            with self.subTest(ratio=ratio):
+
+                def handler(method, url, **kwargs):
+                    if url.endswith("/oauth/token"):
+                        return mock_response(
+                            b'{"access_token": "T1", "expires_in": 3600}', 200
+                        )
+                    return mock_response(b'{"allowed": true}', 200)
+
+                patcher = patch.object(
+                    rest.RESTClientObject, "request", side_effect=handler
+                )
+                patcher.start()
+                self.addCleanup(patcher.stop)
+                client = OpenFgaClient(
+                    ClientConfiguration(
+                        api_url="https://api.fga.example",
+                        store_id="01YCP46JKYM8FJCQ37NMBYHE5X",
+                        credentials=Credentials(
+                            method="client_credentials",
+                            configuration=CredentialConfiguration(
+                                client_id="myclientid",
+                                client_secret="mysecret",
+                                api_issuer="issuer.fga.example",
+                                token_refresh_ratio=ratio,
+                            ),
+                        ),
+                    )
+                )
+                self.addCleanup(client.close)
+                oauth2 = client._api._oauth2_client
+                oauth2._random = lambda: 0.0
+
+                client.check(
+                    ClientCheckRequest(
+                        user="user:anne", relation="viewer", object="document:1"
+                    )
+                )
+
+                state = oauth2._token_state
+                self.assertAlmostEqual(
+                    (state.refresh_at - state.received_at).total_seconds(),
+                    usable * expected_ratio,
+                    places=6,
+                )
 
     def test_metric_error_does_not_fail_a_successful_token_request(self):
         client = make_client()
