@@ -163,7 +163,9 @@ class Configuration:
     :param ssl_ca_cert: str - the path to a file of concatenated CA certificates
       in PEM format
     :param api_url: str - the URL of the FGA server
-    :param timeout_millisec: int | None - the default timeout in milliseconds for requests
+    :param timeout_millisec: int | None - the default timeout in milliseconds for requests. Token requests use DEFAULT_REQUEST_TIMEOUT_IN_MS per attempt unless this is set
+    :param follow_redirects: bool - whether to follow HTTP redirects from the server.
+      Defaults to True. When False, a 3xx response is raised as an ApiException.
     """
 
     _default = None
@@ -202,6 +204,7 @@ class Configuration:
         ) = None,
         timeout_millisec: int | None = None,
         headers: dict[str, str] | None = None,
+        follow_redirects: bool = True,
     ):
         """Constructor"""
         self._url = api_url
@@ -215,7 +218,13 @@ class Configuration:
             # use the default parameters
             self._retry_params = RetryParams()
 
-        self._timeout_millisec = timeout_millisec or 5000 * 60
+        self._timeout_millisec = timeout_millisec or 300_000
+        # Token requests use this to tell an unset timeout from the default value
+        self._timeout_millisec_set = timeout_millisec is not None
+        self.follow_redirects = follow_redirects
+        """Follow HTTP redirects returned by the server. When False, a 3xx
+           response is raised as an ApiException instead of being followed.
+        """
         """Default Base url
         """
         self.server_index = 0
@@ -658,6 +667,11 @@ class Configuration:
                     f"timeout_millisec not within reasonable range (0,60000), {self._timeout_millisec}"
                 )
 
+        if not isinstance(self.follow_redirects, bool):
+            raise FgaValidationException(
+                f"follow_redirects must be a bool, got {type(self.follow_redirects).__name__}"
+            )
+
         if self._headers is not None:
             for key, value in self._headers.items():
                 if not isinstance(key, str):
@@ -753,6 +767,7 @@ class Configuration:
         Update timeout milliseconds
         """
         self._timeout_millisec = value
+        self._timeout_millisec_set = value is not None
 
     @property
     def headers(self) -> dict[str, str]:

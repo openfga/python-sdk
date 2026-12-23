@@ -75,11 +75,32 @@ DEFAULT_CONNECTION_TIMEOUT_IN_MS: Final[int] = 10000
 
 # Token management
 
-# Buffer time in seconds before token expiry to consider it expired.
-TOKEN_EXPIRY_THRESHOLD_BUFFER_IN_SEC: Final[int] = 300
+# Default fraction of a token's usable lifetime after which a background refresh starts.
+TOKEN_REFRESH_DEFAULT_RATIO: Final[float] = 0.8
 
-# Jitter time in seconds to add randomness to token expiry checks.
-TOKEN_EXPIRY_JITTER_IN_SEC: Final[int] = 300
+# Lowest accepted refresh ratio.
+TOKEN_REFRESH_MIN_RATIO: Final[float] = 0.5
+
+# Highest accepted refresh ratio, and ratio plus jitter never passes it.
+TOKEN_REFRESH_MAX_RATIO: Final[float] = 0.9
+
+# Largest random fraction added to the refresh ratio. Cut to TOKEN_REFRESH_MAX_RATIO minus the ratio when the sum of ratio plus jitter would pass TOKEN_REFRESH_MAX_RATIO.
+TOKEN_REFRESH_MAX_JITTER_RATIO: Final[float] = 0.1
+
+# Shortest retry cutoff in seconds. A failed refresh is not retried this close to expiry.
+TOKEN_REFRESH_CUTOFF_MIN_IN_SEC: Final[int] = 15
+
+# Longest retry cutoff in seconds.
+TOKEN_REFRESH_CUTOFF_MAX_IN_SEC: Final[int] = 60
+
+# The retry cutoff is the usable lifetime divided by this, kept between the shortest and longest cutoff.
+TOKEN_REFRESH_CUTOFF_LIFETIME_DIVISOR: Final[int] = 20
+
+# Maximum buffer in seconds taken off a token's lifetime to treat it as expired early.
+TOKEN_EXPIRY_BUFFER_MAX_IN_SEC: Final[int] = 30
+
+# Maximum age in seconds of a token after which a rejected request may refresh it.
+TOKEN_AGE_GUARD_MAX_IN_SEC: Final[int] = 300
 
 # FGA Response Headers
 

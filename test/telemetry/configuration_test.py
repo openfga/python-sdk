@@ -116,6 +116,7 @@ def test_telemetry_metrics_configuration_default_initialization():
     metrics_config = TelemetryMetricsConfiguration()
 
     assert metrics_config.fga_client_credentials_request is None
+    assert metrics_config.fga_client_credentials_request_failed is None
     assert metrics_config.fga_client_query_duration is None
     assert metrics_config.fga_client_request_duration is None
 
@@ -282,18 +283,23 @@ def test_default_telemetry_metrics_configuration():
     metrics_config = TelemetryMetricsConfiguration.getSdkDefaults()
 
     assert isinstance(metrics_config, dict)
-    assert len(metrics_config) == 3
+    assert len(metrics_config) == 8
 
     assert TelemetryCounters.fga_client_credentials_request in metrics_config
+    assert TelemetryCounters.fga_client_credentials_request_failed in metrics_config
     assert TelemetryHistograms.fga_client_query_duration in metrics_config
     assert TelemetryHistograms.fga_client_request_duration in metrics_config
+    assert TelemetryCounters.fga_client_batch_check_checks_requested in metrics_config
+    assert TelemetryCounters.fga_client_batch_check_checks_sent in metrics_config
+    assert TelemetryCounters.fga_client_model_cache_lookup in metrics_config
+    assert TelemetryCounters.fga_client_batch_check_merge_fallback in metrics_config
 
 
 def test_default_telemetry_metric_configuration():
     metric_config = TelemetryMetricConfiguration.getSdkDefaults()
 
     assert isinstance(metric_config, dict)
-    assert len(metric_config) == 16
+    assert len(metric_config) == 17
 
     assert (
         metric_config[TelemetryAttributes.fga_client_request_batch_check_size] is False
@@ -304,6 +310,7 @@ def test_default_telemetry_metric_configuration():
     assert metric_config[TelemetryAttributes.fga_client_request_store_id] is True
     assert metric_config[TelemetryAttributes.fga_client_response_model_id] is True
     assert metric_config[TelemetryAttributes.fga_client_user] is False
+    assert metric_config[TelemetryAttributes.fga_client_model_cache_result] is True
     assert metric_config[TelemetryAttributes.http_client_request_duration] is False
     assert metric_config[TelemetryAttributes.http_host] is True
     assert metric_config[TelemetryAttributes.http_request_method] is True
@@ -313,3 +320,40 @@ def test_default_telemetry_metric_configuration():
     assert metric_config[TelemetryAttributes.url_scheme] is True
     assert metric_config[TelemetryAttributes.url_full] is True
     assert metric_config[TelemetryAttributes.user_agent_original] is True
+
+
+def test_telemetry_metrics_configuration_credentials_request_failed():
+    custom_config = TelemetryMetricConfiguration()
+    metrics_config = TelemetryMetricsConfiguration(
+        fga_client_credentials_request_failed=custom_config
+    )
+
+    assert metrics_config.fga_client_credentials_request_failed is custom_config
+
+    new_config = TelemetryMetricConfiguration()
+    metrics_config.fga_client_credentials_request_failed = new_config
+    assert metrics_config.fga_client_credentials_request_failed is new_config
+
+    metrics_config.clear()
+    assert metrics_config.fga_client_credentials_request_failed is None
+
+
+def test_telemetry_metrics_configuration_positional_argument_order():
+    slots = [TelemetryMetricConfiguration() for _ in range(5)]
+    failed = TelemetryMetricConfiguration()
+
+    metrics_config = TelemetryMetricsConfiguration(*slots)
+
+    assert metrics_config.fga_client_credentials_request is slots[1]
+    assert metrics_config.fga_client_request_duration is slots[2]
+    assert metrics_config.fga_client_query_duration is slots[3]
+    assert metrics_config.fga_client_request is slots[4]
+    assert metrics_config.fga_client_credentials_request_failed is None
+
+    metrics_config = TelemetryMetricsConfiguration(
+        *slots, fga_client_credentials_request_failed=failed
+    )
+    assert metrics_config.fga_client_credentials_request_failed is failed
+
+    metrics_config = TelemetryMetricsConfiguration(*slots, failed)
+    assert metrics_config.fga_client_credentials_request_failed is failed
