@@ -810,14 +810,14 @@ class TestOpenFgaClient(IsolatedAsyncioTestCase):
                 relation="reader",
                 user="user:81684243-9356-4421-8fbf-a4f8d36aa31b",
             )
-            api_response = api_client.read(
-                body=body,
-                options={
-                    "page_size": 50,
-                    "continuation_token": "eyJwayI6IkxBVEVTVF9OU0NPTkZJR19hdXRoMHN0b3JlIiwic2siOiIxem1qbXF3MWZLZExTcUoyN01MdTdqTjh0cWgifQ==",
-                    "consistency": ConsistencyPreference.MINIMIZE_LATENCY,
-                },
-            )
+            options = {
+                "page_size": 50,
+                "continuation_token": "eyJwayI6IkxBVEVTVF9OU0NPTkZJR19hdXRoMHN0b3JlIiwic2siOiIxem1qbXF3MWZLZExTcUoyN01MdTdqTjh0cWgifQ==",
+                "consistency": ConsistencyPreference.MINIMIZE_LATENCY,
+            }
+            original_options = options.copy()
+            api_response = api_client.read(body=body, options=options)
+            self.assertEqual(options, original_options)
             self.assertIsInstance(api_response, ReadResponse)
             key = TupleKey(
                 user="user:81684243-9356-4421-8fbf-a4f8d36aa31b",
