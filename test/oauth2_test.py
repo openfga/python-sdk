@@ -1798,6 +1798,7 @@ class TestTokenLifecycle(IsolatedAsyncioTestCase):
 
     async def test_a_refresh_left_running_when_its_loop_closes_is_dropped_quietly(self):
         reported = []
+        errors = []
 
         def scenario():
             # The test's own loop already runs in this thread, so use another
@@ -1812,12 +1813,16 @@ class TestTokenLifecycle(IsolatedAsyncioTestCase):
                 self.assertIsNotNone(client._exchange)
                 return client
 
-            loop = asyncio.new_event_loop()
-            client = loop.run_until_complete(leave_a_refresh_running())
-            # The loop closes without client.close(), leaving the refresh pending
-            loop.close()
-            del client
-            gc.collect()
+            try:
+                loop = asyncio.new_event_loop()
+                client = loop.run_until_complete(leave_a_refresh_running())
+                # The loop closes without client.close(), leaving the refresh pending
+                loop.close()
+                del client
+                gc.collect()
+            # An exception in this thread would not fail the test otherwise
+            except BaseException as err:
+                errors.append(err)
 
         previous_hook = sys.unraisablehook
         sys.unraisablehook = reported.append
@@ -1829,6 +1834,7 @@ class TestTokenLifecycle(IsolatedAsyncioTestCase):
         finally:
             sys.unraisablehook = previous_hook
 
+        self.assertEqual(errors, [])
         retire_errors = [
             report for report in reported if isinstance(report.exc_value, RuntimeError)
         ]
