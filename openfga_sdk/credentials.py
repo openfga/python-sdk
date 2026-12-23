@@ -1,5 +1,3 @@
-import math
-
 from urllib.parse import urlparse, urlunparse
 
 from openfga_sdk.constants import TOKEN_REFRESH_MAX_RATIO, TOKEN_REFRESH_MIN_RATIO
@@ -14,11 +12,7 @@ def none_or_empty(value):
 
 
 def _is_number(value) -> bool:
-    return (
-        isinstance(value, (int, float))
-        and not isinstance(value, bool)
-        and not math.isnan(value)
-    )
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def _validate_token_refresh_ratio(value) -> None:

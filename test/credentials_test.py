@@ -389,7 +389,21 @@ class TestCredentialConfigurationTokenRefreshRatio:
 
     @pytest.mark.parametrize(
         "value",
-        [0.49, 0.91, 0, 1, -1, float("nan"), float("inf"), True, False, "0.8"],
+        [
+            0.49,
+            0.91,
+            0,
+            1,
+            -1,
+            float("nan"),
+            float("inf"),
+            float("-inf"),
+            10**400,
+            -(10**400),
+            True,
+            False,
+            "0.8",
+        ],
     )
     def test_constructor_rejects(self, value):
         with pytest.raises(FgaValidationException) as exc:
@@ -404,7 +418,21 @@ class TestCredentialConfigurationTokenRefreshRatio:
 
     @pytest.mark.parametrize(
         "value",
-        [0.49, 0.91, 0, 1, -1, float("nan"), float("inf"), True, False, "0.8"],
+        [
+            0.49,
+            0.91,
+            0,
+            1,
+            -1,
+            float("nan"),
+            float("inf"),
+            float("-inf"),
+            10**400,
+            -(10**400),
+            True,
+            False,
+            "0.8",
+        ],
     )
     def test_setter_rejects_and_keeps_old_value(self, value):
         cfg = CredentialConfiguration(token_refresh_ratio=0.6)
@@ -419,16 +447,16 @@ class TestCredentialConfigurationTokenRefreshRatio:
         assert cfg.token_refresh_ratio is None
 
     @pytest.mark.parametrize("client_class", [OAuth2Client, SyncOAuth2Client])
-    def test_18_an_unset_ratio_gives_the_default_to_the_client(self, client_class):
-        assert client_class(self._credentials(None))._refresh_ratio == 0.8
-        assert client_class(self._credentials(0.6))._refresh_ratio == 0.6
-
-    @pytest.mark.parametrize("client_class", [OAuth2Client, SyncOAuth2Client])
-    def test_19_a_value_made_invalid_later_is_caught_by_the_client(self, client_class):
+    def test_18_a_value_made_invalid_later_is_caught_by_the_client(self, client_class):
         credentials = self._credentials(0.6)
         credentials.configuration._token_refresh_ratio = 0.99
         with pytest.raises(FgaValidationException):
             client_class(credentials)
+
+    @pytest.mark.parametrize("client_class", [OAuth2Client, SyncOAuth2Client])
+    def test_19_an_unset_ratio_gives_the_default_to_the_client(self, client_class):
+        assert client_class(self._credentials(None))._refresh_ratio == 0.8
+        assert client_class(self._credentials(0.6))._refresh_ratio == 0.6
 
     def test_validate_credentials_config_checks_the_ratio(self):
         credentials = self._credentials(0.6)
