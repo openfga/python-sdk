@@ -264,13 +264,10 @@ def response(payload, raw=False):
     )
 
 
-def test_parse_token_response_ok():
-    assert parse_token_response(
-        response({"access_token": "t", "expires_in": "120"})
-    ) == (
-        "t",
-        120,
-    )
+@pytest.mark.parametrize("expires_in", [120, "120"])
+def test_parse_token_response_ok(expires_in):
+    raw = response({"access_token": "t", "expires_in": expires_in})
+    assert parse_token_response(raw) == ("t", 120)
 
 
 @pytest.mark.parametrize(
@@ -278,13 +275,18 @@ def test_parse_token_response_ok():
     [
         {"access_token": "t"},
         {"access_token": "t", "expires_in": 0},
+        {"access_token": "t", "expires_in": -5},
+        {"access_token": "t", "expires_in": "3600.5"},
         {"expires_in": 10},
         {"access_token": "", "expires_in": 10},
     ],
 )
 def test_parse_token_response_invalid(payload):
-    with pytest.raises(AuthenticationError):
-        parse_token_response(response(payload))
+    raw = response(payload)
+    with pytest.raises(AuthenticationError) as exc:
+        parse_token_response(raw)
+    assert exc.value.status == raw.status
+    assert exc.value.body == raw.data
 
 
 def test_parse_token_response_bad_json():
