@@ -1472,7 +1472,9 @@ async def main():
 
 ### Redirects
 
-By default the SDK follows HTTP redirects returned by the server, as aiohttp and urllib3 do. If your FGA server is not expected to redirect, you can turn this off with `follow_redirects=False`, so a 3xx response is raised as an `ApiException` with the status code instead of the request being sent to the new location. aiohttp and urllib3 already drop the `Authorization` header on cross-host redirects, but a 307/308 from the token endpoint would still forward the client secret, and any custom headers go along too. It applies to token requests too.
+By default the SDK follows HTTP redirects returned by the server, as aiohttp and urllib3 do. If your FGA server is not expected to redirect, you can turn this off with `follow_redirects=False`, so a 3xx response is raised as an `ApiException` with the status code instead of the request being sent to the new location. This applies to token requests too.
+
+aiohttp and urllib3 drop the `Authorization` header on redirects to another host or port, but custom headers are still sent, and the token request body with the client secret is resent on a 307/308 (and on a 301/302 in the sync client). In the sync client, a custom urllib3 `Retry` in `configuration.retries` that sets `remove_headers_on_redirect` without `Authorization` forwards that header too.
 
 ```python
 config = ClientConfiguration(
