@@ -875,3 +875,138 @@ class TestSentToken(IsolatedAsyncioTestCase):
                 oauth2_client=self.FakeOAuth2(),
             )
         self.assertIsNone(used)
+
+
+class TestDirectApiClient(IsolatedAsyncioTestCase):
+    """An ApiClient used without `_oauth2_client` keeps one OAuth2 client"""
+
+    async def open(self, server):
+        async def handler(method, url, **kwargs):
+            return await server(method, url, **kwargs)
+
+        patcher = patch.object(rest.RESTClientObject, "request", side_effect=handler)
+        self.request = patcher.start()
+        self.addCleanup(patcher.stop)
+        self.clock = Clock()
+        patcher = patch("openfga_sdk.oauth2.utc_now", self.clock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        client = ApiClient(configuration())
+        self.addAsyncCleanup(client.close)
+        return client
+
+    async def check(self, client):
+        result = await client.call_api(
+            "/stores/{store_id}/check",
+            "POST",
+            path_params={"store_id": STORE_ID},
+            body={"tuple_key": {}},
+            response_types_map={200: "CheckResponse"},
+            _return_http_data_only=True,
+        )
+        return result.allowed
+
+    def token_client_ids(self):
+        return [
+            call.kwargs["post_params"]["client_id"]
+            for call in self.request.call_args_list
+            if call.kwargs.get("url") == TOKEN_URL
+        ]
+
+    async def test_calls_share_one_token(self):
+        server = Server(accepts=("T1", "T2", "T3", "T4"))
+        client = await self.open(server)
+
+        for _ in range(3):
+            self.assertTrue(await self.check(client))
+
+        self.assertEqual(server.token_requests, 1)
+        self.assertEqual(server.api_tokens, ["T1"] * 3)
+
+    async def test_parallel_first_calls_share_one_token(self):
+        server = Server(accepts=("T1", "T2", "T3", "T4"))
+        client = await self.open(server)
+
+        results = await asyncio.gather(*(self.check(client) for _ in range(4)))
+
+        self.assertEqual(results, [True] * 4)
+        self.assertEqual(server.token_requests, 1)
+
+    async def test_update_params_for_auth_shares_the_token_of_the_calls(self):
+        server = Server(accepts=("T1", "T2", "T3", "T4"))
+        client = await self.open(server)
+        await self.check(client)
+
+        headers = {}
+        used = await client.update_params_for_auth(headers, [], None)
+
+        self.assertEqual(used, "T1")
+        self.assertEqual(headers["Authorization"], "Bearer T1")
+        self.assertEqual(server.token_requests, 1)
+
+    async def test_a_401_past_the_age_guard_is_resent_once(self):
+        server = Server()
+        client = await self.open(server)
+        await self.check(client)
+        self.clock.advance(AGE_GUARD)
+        server.accepts = {"T2"}
+
+        self.assertTrue(await self.check(client))
+
+        self.assertEqual(server.api_tokens, ["T1", "T1", "T2"])
+        self.assertEqual(server.token_requests, 2)
+
+    async def test_replaced_credentials_get_their_own_token(self):
+        server = Server(accepts=("T1", "T2"))
+        client = await self.open(server)
+        await self.check(client)
+        replacement = configuration().credentials
+        replacement.configuration.client_id = "other-client-id"
+        client.configuration.credentials = replacement
+
+        await self.check(client)
+        await self.check(client)
+
+        self.assertEqual(server.api_tokens, ["T1", "T2", "T2"])
+        self.assertEqual(self.token_client_ids(), ["client-id", "other-client-id"])
+
+    async def test_closing_cancels_a_held_background_refresh(self):
+        server = Server()
+        client = await self.open(server)
+        await self.check(client)
+        self.clock.advance(3300)  # past the latest refresh point, before expiry
+        server.gate = asyncio.Event()
+
+        # The call is served by the held token while the refresh waits on the gate
+        await asyncio.wait_for(self.check(client), 5)
+        refreshes = [
+            task
+            for task in asyncio.all_tasks()
+            if task.get_name() == "openfga-token-exchange"
+        ]
+        self.assertEqual(len(refreshes), 1)
+
+        await client.close()
+
+        self.assertTrue(refreshes[0].cancelled())
+
+    async def test_a_cancelled_close_still_releases_the_pool(self):
+        client = await self.open(Server())
+        await self.check(client)
+        pool = client.pool
+        waiting = asyncio.Event()
+
+        async def never_closes():
+            waiting.set()
+            await asyncio.Event().wait()
+
+        with patch.object(client._oauth2_client, "close", never_closes):
+            closing = asyncio.create_task(client.close())
+            await asyncio.wait_for(waiting.wait(), 5)
+            closing.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await closing
+
+        self.assertIsNone(client._pool)
+        with self.assertRaises(ValueError):  # a closed pool takes no work
+            pool.apply(int)

@@ -31,6 +31,7 @@ from openfga_sdk.exceptions import (
 from openfga_sdk.sync import rest
 from openfga_sdk.sync.api_client import ApiClient
 from openfga_sdk.sync.client.client import OpenFgaClient
+from openfga_sdk.sync.oauth2 import OAuth2Client
 from openfga_sdk.telemetry.attributes import TelemetryAttributes
 from openfga_sdk.telemetry.metrics import TelemetryMetrics
 from test.client.batch_check_merge_test import (
@@ -814,3 +815,107 @@ class TestSentToken(TestCase):
                 oauth2_client=self.FakeOAuth2(),
             )
         self.assertIsNone(used)
+
+
+class TestDirectApiClient(TestCase):
+    """An ApiClient used without `_oauth2_client` keeps one OAuth2 client"""
+
+    def open(self, server):
+        patcher = patch.object(rest.RESTClientObject, "request", side_effect=server)
+        self.request = patcher.start()
+        self.addCleanup(patcher.stop)
+        self.clock = FakeClock()
+        patcher = patch("openfga_sdk.sync.oauth2.utc_now", self.clock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        client = ApiClient(configuration())
+        self.addCleanup(client.close)
+        return client
+
+    def check(self, client):
+        return client.call_api(
+            "/stores/{store_id}/check",
+            "POST",
+            path_params={"store_id": STORE_ID},
+            body={"tuple_key": {}},
+            response_types_map={200: "CheckResponse"},
+            _return_http_data_only=True,
+        ).allowed
+
+    def token_client_ids(self):
+        return [
+            call.kwargs["post_params"]["client_id"]
+            for call in self.request.call_args_list
+            if call.kwargs.get("url") == TOKEN_URL
+        ]
+
+    def test_calls_share_one_token(self):
+        server = Server()
+        client = self.open(server)
+
+        for _ in range(3):
+            self.assertTrue(self.check(client))
+
+        self.assertEqual(server.token_requests, 1)
+        self.assertEqual(server.api_tokens, ["T1"] * 3)
+
+    def test_parallel_first_calls_share_one_token(self):
+        server = Server()
+        client = self.open(server)
+        barrier = threading.Barrier(4)
+        real_init = OAuth2Client.__init__
+
+        def slow_init(*args, **kwargs):
+            # Give the other threads time to get here too
+            threading.Event().wait(0.05)
+            real_init(*args, **kwargs)
+
+        def call(_):
+            barrier.wait(WAIT)
+            return self.check(client)
+
+        with patch.object(OAuth2Client, "__init__", slow_init):
+            threads, results, errors = run_in_threads(4, call)
+            join_all(threads)
+
+        self.assertEqual(errors, [])
+        self.assertEqual(results, [True] * 4)
+        self.assertEqual(server.token_requests, 1)
+
+    def test_update_params_for_auth_shares_the_token_of_the_calls(self):
+        server = Server()
+        client = self.open(server)
+        self.check(client)
+
+        headers = {}
+        used = client.update_params_for_auth(headers, [], None)
+
+        self.assertEqual(used, "T1")
+        self.assertEqual(headers["Authorization"], "Bearer T1")
+        self.assertEqual(server.token_requests, 1)
+
+    def test_a_401_past_the_age_guard_is_resent_once(self):
+        server = Server()
+        client = self.open(server)
+        self.check(client)
+        self.clock.set(AGE_GUARD)
+        server.verdict = rejecting("T1", rejected_by_code)
+
+        self.assertTrue(self.check(client))
+
+        self.assertEqual(server.api_tokens, ["T1", "T1", "T2"])
+        self.assertEqual(server.token_requests, 2)
+
+    def test_replaced_credentials_get_their_own_token(self):
+        server = Server()
+        client = self.open(server)
+        self.check(client)
+        replacement = configuration().credentials
+        replacement.configuration.client_id = "other-client-id"
+        client.configuration.credentials = replacement
+
+        self.check(client)
+        self.check(client)
+
+        self.assertEqual(server.api_tokens, ["T1", "T2", "T2"])
+        self.assertEqual(self.token_client_ids(), ["client-id", "other-client-id"])

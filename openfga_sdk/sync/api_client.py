@@ -3,8 +3,10 @@ import datetime
 import itertools
 import json
 import math
+import os
 import random
 import re
+import threading
 import time
 import urllib
 
@@ -34,6 +36,22 @@ from openfga_sdk.exceptions import (
 from openfga_sdk.sync import oauth2, rest
 from openfga_sdk.telemetry import Telemetry
 from openfga_sdk.telemetry.attributes import TelemetryAttribute, TelemetryAttributes
+
+
+# Held only while an ApiClient looks up or creates its OAuth2 client
+_oauth2_client_lock = threading.Lock()
+
+
+def _reset_after_fork() -> None:
+    """
+    In a forked child a lock held by another thread would stay locked forever
+    """
+    global _oauth2_client_lock
+    _oauth2_client_lock = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_after_fork)
 
 
 def random_time(loop_count, min_wait_in_ms) -> float:
@@ -109,6 +127,7 @@ class ApiClient:
 
         self.client_side_validation = configuration.client_side_validation
         self._telemetry = Telemetry()
+        self._oauth2_client: oauth2.OAuth2Client | None = None
 
     def __enter__(self):
         return self
@@ -147,6 +166,23 @@ class ApiClient:
 
     def set_default_header(self, header_name, header_value):
         self.default_headers[header_name] = header_value
+
+    def _get_oauth2_client(self, credentials) -> oauth2.OAuth2Client:
+        """
+        Return the OAuth2 client shared by calls that don't pass their own. A new one
+        is made when the credentials or the configuration have been replaced.
+        """
+        # Locked so that parallel first calls don't each make one
+        with _oauth2_client_lock:
+            client = self._oauth2_client
+            if (
+                client is None
+                or client._credentials is not credentials
+                or client.configuration is not self.configuration
+            ):
+                client = oauth2.OAuth2Client(credentials, self.configuration)
+                self._oauth2_client = client
+            return client
 
     def __call_api(
         self,
@@ -209,14 +245,14 @@ class ApiClient:
         # auth setting
         oauth2_client = _oauth2_client
         credentials = self.configuration.credentials
-        # With client credentials, create the OAuth2 client here when none was
+        # With client credentials, use the shared OAuth2 client when none was
         # passed in, so the 401 recovery below can discard and refetch the token
         if (
             oauth2_client is None
             and credentials is not None
             and credentials.method == "client_credentials"
         ):
-            oauth2_client = oauth2.OAuth2Client(credentials, self.configuration)
+            oauth2_client = self._get_oauth2_client(credentials)
         access_token = self.update_params_for_auth(
             header_params,
             query_params,
@@ -932,7 +968,7 @@ class ApiClient:
                 # Fallback for direct callers of this public method;
                 # __call_api always passes a client
                 if oauth2_client is None:
-                    oauth2_client = oauth2.OAuth2Client(credentials, self.configuration)
+                    oauth2_client = self._get_oauth2_client(credentials)
                 access_token = oauth2_client.get_access_token(self.rest_client)
                 headers["Authorization"] = f"Bearer {access_token}"
 
