@@ -989,3 +989,24 @@ class TestDirectApiClient(IsolatedAsyncioTestCase):
         await client.close()
 
         self.assertTrue(refreshes[0].cancelled())
+
+    async def test_a_cancelled_close_still_releases_the_pool(self):
+        client = await self.open(Server())
+        await self.check(client)
+        pool = client.pool
+        waiting = asyncio.Event()
+
+        async def never_closes():
+            waiting.set()
+            await asyncio.Event().wait()
+
+        with patch.object(client._oauth2_client, "close", never_closes):
+            closing = asyncio.create_task(client.close())
+            await asyncio.wait_for(waiting.wait(), 5)
+            closing.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await closing
+
+        self.assertIsNone(client._pool)
+        with self.assertRaises(ValueError):  # a closed pool takes no work
+            pool.apply(int)
