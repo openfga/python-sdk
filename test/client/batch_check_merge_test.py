@@ -40,6 +40,7 @@ OTHER_MODEL_ID = "01HVMMBCMGZNT3SED4Z17ECXCA"
 API_URL = "http://api.fga.example"
 MODELS_URL = f"{API_URL}/stores/{STORE_ID}/authorization-models/"
 BATCH_CHECK_URL = f"{API_URL}/stores/{STORE_ID}/batch-check"
+OTHER_STORE_ID = "01JD9Z1F6Y0XWAGKM9KYQ8GXMC"
 TOKEN_URL = "https://issuer.fga.example/oauth/token"
 
 # define viewer: [user], can_view: viewer, can_share: can_view, editor: [user]
@@ -185,8 +186,15 @@ class FakeServer:
     respond = staticmethod(mock_response)
 
     def __init__(
-        self, model_error=None, answer=None, model_body=None, token=token_issued
+        self,
+        model_error=None,
+        answer=None,
+        model_body=None,
+        token=token_issued,
+        store_id=STORE_ID,
     ):
+        self.models_url = f"{API_URL}/stores/{store_id}/authorization-models/"
+        self.batch_check_url = f"{API_URL}/stores/{store_id}/batch-check"
         self.token = token
         self.token_requests = 0
         self.model_error = model_error
@@ -209,15 +217,15 @@ class FakeServer:
                 raise body
             return self.respond(body)
 
-        if method == "GET" and url.startswith(MODELS_URL):
+        if method == "GET" and url.startswith(self.models_url):
             self.model_reads += 1
-            self.model_ids_read.append(url.removeprefix(MODELS_URL))
+            self.model_ids_read.append(url.removeprefix(self.models_url))
             self.model_read_headers.append(kwargs.get("headers") or {})
             if self.model_error is not None:
                 raise self.model_error()
             return self.respond(json.dumps(self.model_body))
 
-        if method == "POST" and url == BATCH_CHECK_URL:
+        if method == "POST" and url == self.batch_check_url:
             body = kwargs["body"]
             self.sent.append(body)
             return self.respond(
@@ -326,6 +334,50 @@ class TestBatchCheckMergeEquivalentChecks(IsolatedAsyncioTestCase):
             ],
         )
         self.assertEqual([r.request for r in response.result], items)
+
+    @patch.object(rest.RESTClientObject, "request")
+    async def test_reads_the_model_and_sends_checks_in_the_store_id_option(
+        self, mock_request
+    ):
+        server = FakeServer(store_id=OTHER_STORE_ID)
+        mock_request.side_effect = server
+
+        async with OpenFgaClient(self.configuration) as client:
+            response = await self.batch_check(
+                client, checks(), options={"store_id": OTHER_STORE_ID}
+            )
+
+        self.assertEqual(server.model_reads, 1)
+        self.assertEqual(sent_checks(server), [("merged-1", "viewer"), ("d", "editor")])
+        self.assertEqual(response.checks_sent, 2)
+
+    @patch.object(rest.RESTClientObject, "request")
+    async def test_uses_the_store_id_option_without_a_configured_store(
+        self, mock_request
+    ):
+        server = FakeServer(store_id=OTHER_STORE_ID)
+        mock_request.side_effect = server
+        configuration = ClientConfiguration(
+            api_url=API_URL, authorization_model_id=MODEL_ID
+        )
+
+        async with OpenFgaClient(configuration) as client:
+            response = await self.batch_check(
+                client, checks(), options={"store_id": OTHER_STORE_ID}
+            )
+
+        self.assertEqual(server.model_reads, 1)
+        self.assertEqual(response.checks_sent, 2)
+
+    @patch.object(rest.RESTClientObject, "request")
+    async def test_rejects_a_malformed_store_id_option(self, mock_request):
+        async with OpenFgaClient(self.configuration) as client:
+            with self.assertRaises(FgaValidationException):
+                await self.batch_check(
+                    client, checks(), options={"store_id": "not-a-ulid/../x"}
+                )
+
+        mock_request.assert_not_called()
 
     @patch.object(rest.RESTClientObject, "request")
     async def test_merges_checks_that_would_land_in_different_batches(

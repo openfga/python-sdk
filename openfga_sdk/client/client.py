@@ -121,7 +121,7 @@ def options_to_kwargs(
     options: dict[str, int | str | dict[str, int | str]] | None = None,
 ) -> dict[str, int | str | dict[str, int | str]]:
     """
-    Return kwargs with continuation_token and page_size
+    Return the API kwargs for the client options
     """
     kwargs = {}
     if options is not None:
@@ -135,6 +135,12 @@ def options_to_kwargs(
             kwargs["_headers"] = options["headers"]
         if options.get("retry_params"):
             kwargs["_retry_params"] = options["retry_params"]
+        if options.get("store_id"):
+            if not is_well_formed_ulid_string(options["store_id"]):
+                raise FgaValidationException(
+                    f"store_id ('{options['store_id']}') is not in a valid ulid format"
+                )
+            kwargs["_store_id"] = options["store_id"]
     return kwargs
 
 
@@ -218,6 +224,23 @@ class OpenFgaClient:
                 f"authorization_model_id ('{authorization_model_id}') is not in a valid ulid format"
             )
         return authorization_model_id
+
+    def _get_store_id(
+        self,
+        options: dict[str, int | str | dict[str, int | str]] | None = None,
+    ) -> str:
+        """
+        Return the store ID from the options if set, otherwise the one in the
+        client's configuration
+        """
+        if options is not None and options.get("store_id"):
+            store_id = options["store_id"]
+            if not is_well_formed_ulid_string(store_id):
+                raise FgaValidationException(
+                    f"store_id ('{store_id}') is not in a valid ulid format"
+                )
+            return store_id
+        return self._api_client._get_store_id()
 
     def _get_consistency(
         self,
@@ -304,7 +327,9 @@ class OpenFgaClient:
         self, options: dict[str, int | str | dict[str, int | str]] | None = None
     ):
         """
-        Get the store info in the system. Store id is from the configuration.
+        Get the store info in the system. Store id is from the configuration,
+        unless `store_id` is set in the options.
+        :param store_id(options) - Overrides the store id in the configuration
         :param header(options) - Custom headers to send alongside the request
         :param retryParams(options) - Override the retry parameters for this request
         :param retryParams.maxRetry(options) - Override the max number of retries on each API request
@@ -320,7 +345,9 @@ class OpenFgaClient:
         self, options: dict[str, int | str | dict[str, int | str]] | None = None
     ):
         """
-        Delete the store from the system. Store id is from the configuration.
+        Delete the store from the system. Store id is from the configuration,
+        unless `store_id` is set in the options.
+        :param store_id(options) - Overrides the store id in the configuration
         :param header(options) - Custom headers to send alongside the request
         :param retryParams(options) - Override the retry parameters for this request
         :param retryParams.maxRetry(options) - Override the max number of retries on each API request
@@ -341,6 +368,7 @@ class OpenFgaClient:
     ):
         """
         Return all the authorization models for a particular store.
+        :param store_id(options) - Overrides the store id in the configuration
         :param header(options) - Custom headers to send alongside the request
         :param retryParams(options) - Override the retry parameters for this request
         :param retryParams.maxRetry(options) - Override the max number of retries on each API request
@@ -360,6 +388,7 @@ class OpenFgaClient:
         """
         Write authorization model.
         :param body - WriteAuthorizationModelRequest
+        :param store_id(options) - Overrides the store id in the configuration
         :param header(options) - Custom headers to send alongside the request
         :param retryParams(options) - Override the retry parameters for this request
         :param retryParams.maxRetry(options) - Override the max number of retries on each API request
@@ -377,6 +406,7 @@ class OpenFgaClient:
     ):
         """
         Read an authorization model.
+        :param store_id(options) - Overrides the store id in the configuration
         :param header(options) - Custom headers to send alongside the request
         :param retryParams(options) - Override the retry parameters for this request
         :param retryParams.maxRetry(options) - Override the max number of retries on each API request
@@ -395,6 +425,7 @@ class OpenFgaClient:
     ):
         """
         Convenient method of reading the latest authorization model
+        :param store_id(options) - Overrides the store id in the configuration
         :param header(options) - Custom headers to send alongside the request
         :param retryParams(options) - Override the retry parameters for this request
         :param retryParams.maxRetry(options) - Override the max number of retries on each API request
@@ -426,6 +457,7 @@ class OpenFgaClient:
         :param body - the type we want to look for change
         :param page_size(options) - Number of items returned per request
         :param continuation_token(options) - No continuation_token by default
+        :param store_id(options) - Overrides the store id in the configuration
         :param header(options) - Custom headers to send alongside the request
         :param retryParams(options) - Override the retry parameters for this request
         :param retryParams.maxRetry(options) - Override the max number of retries on each API request
@@ -454,6 +486,7 @@ class OpenFgaClient:
         :param body - the tuples we want to read
         :param page_size(options) - Number of items returned per request
         :param continuation_token(options) - No continuation_token by default
+        :param store_id(options) - Overrides the store id in the configuration
         :param header(options) - Custom headers to send alongside the request
         :param retryParams(options) - Override the retry parameters for this request
         :param retryParams.maxRetry(options) - Override the max number of retries on each API request
@@ -597,6 +630,7 @@ class OpenFgaClient:
         """
         Write or deletes tuples
         :param body - the write request
+        :param store_id(options) - Overrides the store id in the configuration
         :param header(options) - Custom headers to send alongside the request
         :param retryParams(options) - Override the retry parameters for this request
         :param retryParams.maxRetry(options) - Override the max number of retries on each API request
@@ -633,6 +667,7 @@ class OpenFgaClient:
         """
         Convenient method for writing tuples
         :param body - the list of tuples we want to write
+        :param store_id(options) - Overrides the store id in the configuration
         :param header(options) - Custom headers to send alongside the request
         :param retryParams(options) - Override the retry parameters for this request
         :param retryParams.maxRetry(options) - Override the max number of retries on each API request
@@ -650,6 +685,7 @@ class OpenFgaClient:
         """
         Convenient method for deleteing tuples
         :param body - the list of tuples we want to delete
+        :param store_id(options) - Overrides the store id in the configuration
         :param header(options) - Custom headers to send alongside the request
         :param retryParams(options) - Override the retry parameters for this request
         :param retryParams.maxRetry(options) - Override the max number of retries on each API request
@@ -671,6 +707,7 @@ class OpenFgaClient:
         Check whether a user is authorized to access an object
         :param body - ClientCheckRequest defining check request
         :param authorization_model_id(options) - Overrides the authorization model id in the configuration
+        :param store_id(options) - Overrides the store id in the configuration
         :param header(options) - Custom headers to send alongside the request
         :param retryParams(options) - Override the retry parameters for this request
         :param retryParams.maxRetry(options) - Override the max number of retries on each API request
@@ -735,6 +772,7 @@ class OpenFgaClient:
         :param body - list of ClientCheckRequest defining check request
         :param authorization_model_id(options) - Overrides the authorization model id in the configuration
         :param max_parallel_requests(options) - Max number of requests to issue in parallel. Defaults to 10
+        :param store_id(options) - Overrides the store id in the configuration
         :param header(options) - Custom headers to send alongside the request
         :param retryParams(options) - Override the retry parameters for this request
         :param retryParams.maxRetry(options) - Override the max number of retries on each API request
@@ -796,6 +834,7 @@ class OpenFgaClient:
         :param max_parallel_requests(options) - Max number of requests to issue in parallel. Defaults to 10
         :param max_batch_size(options) - Max number of checks to include in a request. Defaults to 50
         :param merge_equivalent_checks(options) - Send checks that are certain to get the same answer only once. Requires an authorization model id and read access to that model
+        :param store_id(options) - Overrides the store id in the configuration
         :param header(options) - Custom headers to send alongside the request
         :param retryParams(options) - Override the retry parameters for this request
         :param retryParams.maxRetry(options) - Override the max number of retries on each API request
@@ -832,7 +871,7 @@ class OpenFgaClient:
             )
             return await self._merged_batch_check(
                 body.checks,
-                self._api_client._get_store_id(),
+                self._get_store_id(options),
                 authorization_model_id,
                 options,
                 max_parallel_requests,
@@ -962,6 +1001,7 @@ class OpenFgaClient:
         Run expand request
         :param body - list of ClientExpandRequest defining expand request
         :param authorization_model_id(options) - Overrides the authorization model id in the configuration
+        :param store_id(options) - Overrides the store id in the configuration
         :param header(options) - Custom headers to send alongside the request
         :param retryParams(options) - Override the retry parameters for this request
         :param retryParams.maxRetry(options) - Override the max number of retries on each API request
@@ -994,6 +1034,7 @@ class OpenFgaClient:
         Run list object request
         :param body - list object parameters
         :param authorization_model_id(options) - Overrides the authorization model id in the configuration
+        :param store_id(options) - Overrides the store id in the configuration
         :param header(options) - Custom headers to send alongside the request
         :param retryParams(options) - Override the retry parameters for this request
         :param retryParams.maxRetry(options) - Override the max number of retries on each API request
@@ -1027,6 +1068,7 @@ class OpenFgaClient:
 
         :param body - list object parameters
         :param authorization_model_id(options) - Overrides the authorization model id in the configuration
+        :param store_id(options) - Overrides the store id in the configuration
         :param header(options) - Custom headers to send alongside the request
         :param retryParams(options) - Override the retry parameters for this request
         :param retryParams.maxRetry(options) - Override the max number of retries on each API request
@@ -1068,6 +1110,7 @@ class OpenFgaClient:
         Return all the relations for which user has a relationship with the object
         :param body - list relation request
         :param authorization_model_id(options) - Overrides the authorization model id in the configuration
+        :param store_id(options) - Overrides the store id in the configuration
         :param header(options) - Custom headers to send alongside the request
         :param retryParams(options) - Override the retry parameters for this request
         :param retryParams.maxRetry(options) - Override the max number of retries on each API request
@@ -1111,6 +1154,7 @@ class OpenFgaClient:
         Run list users request
         :param body - list user parameters
         :param authorization_model_id(options) - Overrides the authorization model id in the configuration
+        :param store_id(options) - Overrides the store id in the configuration
         :param header(options) - Custom headers to send alongside the request
         :param retryParams(options) - Override the retry parameters for this request
         :param retryParams.maxRetry(options) - Override the max number of retries on each API request
@@ -1145,6 +1189,7 @@ class OpenFgaClient:
         """
         Return the assertions
         :param authorization_model_id(options) - Overrides the authorization model id in the configuration
+        :param store_id(options) - Overrides the store id in the configuration
         :param header(options) - Custom headers to send alongside the request
         :param retryParams(options) - Override the retry parameters for this request
         :param retryParams.maxRetry(options) - Override the max number of retries on each API request
@@ -1165,6 +1210,7 @@ class OpenFgaClient:
         Upsert the assertions
         :param body - Write assertion request
         :param authorization_model_id(options) - Overrides the authorization model id in the configuration
+        :param store_id(options) - Overrides the store id in the configuration
         :param header(options) - Custom headers to send alongside the request
         :param retryParams(options) - Override the retry parameters for this request
         :param retryParams.maxRetry(options) - Override the max number of retries on each API request
