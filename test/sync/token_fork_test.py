@@ -8,6 +8,7 @@ from concurrent.futures import Future
 from unittest import TestCase, skipUnless
 from unittest.mock import Mock
 
+from openfga_sdk.sync import api_client as sync_api_client
 from openfga_sdk.sync import oauth2 as sync_oauth2
 from openfga_sdk.sync.oauth2 import OAuth2Client, _reset_after_fork
 from test.sync.oauth2_test import FakeClock, TokenServer, make_credentials, token_ok
@@ -48,6 +49,20 @@ class TestForkSafety(TestCase):
         del client
 
         self.assertLess(len(sync_oauth2._instances), size)
+
+    @skipUnless(hasattr(os, "fork"), "needs os.fork")
+    def test_a_forked_child_does_not_inherit_a_held_api_client_lock(self):
+        # As if another thread was creating its OAuth2 client during the fork
+        with sync_api_client._oauth2_client_lock:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", DeprecationWarning)
+                pid = os.fork()
+            if pid == 0:  # child
+                os._exit(int(sync_api_client._oauth2_client_lock.locked()))
+            _, status = os.waitpid(pid, 0)
+            self.assertTrue(sync_api_client._oauth2_client_lock.locked())
+
+        self.assertEqual(os.waitstatus_to_exitcode(status), 0)
 
     @skipUnless(hasattr(os, "fork"), "needs os.fork")
     def test_a_forked_child_can_get_a_token_while_the_parent_held_the_lock(self):

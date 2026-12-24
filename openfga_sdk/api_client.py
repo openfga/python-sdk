@@ -112,6 +112,7 @@ class ApiClient:
 
         self.client_side_validation = configuration.client_side_validation
         self._telemetry = Telemetry()
+        self._oauth2_client: oauth2.OAuth2Client | None = None
 
     async def __aenter__(self):
         return self
@@ -120,7 +121,11 @@ class ApiClient:
         await self.close()
 
     async def close(self):
-        await self.rest_client.close()
+        try:
+            if self._oauth2_client is not None:
+                await self._oauth2_client.close()
+        finally:
+            await self.rest_client.close()
         if self._pool:
             self._pool.close()
             self._pool.join()
@@ -149,6 +154,21 @@ class ApiClient:
 
     def set_default_header(self, header_name, header_value):
         self.default_headers[header_name] = header_value
+
+    def _get_oauth2_client(self, credentials) -> oauth2.OAuth2Client:
+        """
+        Return the OAuth2 client shared by calls that don't pass their own. A new one
+        is made when the credentials or the configuration have been replaced.
+        """
+        client = self._oauth2_client
+        if (
+            client is None
+            or client._credentials is not credentials
+            or client.configuration is not self.configuration
+        ):
+            client = oauth2.OAuth2Client(credentials, self.configuration)
+            self._oauth2_client = client
+        return client
 
     async def __call_api(
         self,
@@ -211,14 +231,14 @@ class ApiClient:
         # auth setting
         oauth2_client = _oauth2_client
         credentials = self.configuration.credentials
-        # With client credentials, create the OAuth2 client here when none was
+        # With client credentials, use the shared OAuth2 client when none was
         # passed in, so the 401 recovery below can discard and refetch the token
         if (
             oauth2_client is None
             and credentials is not None
             and credentials.method == "client_credentials"
         ):
-            oauth2_client = oauth2.OAuth2Client(credentials, self.configuration)
+            oauth2_client = self._get_oauth2_client(credentials)
         access_token = await self.update_params_for_auth(
             header_params,
             query_params,
@@ -939,7 +959,7 @@ class ApiClient:
                 # Fallback for direct callers of this public method;
                 # __call_api always passes a client
                 if oauth2_client is None:
-                    oauth2_client = oauth2.OAuth2Client(credentials, self.configuration)
+                    oauth2_client = self._get_oauth2_client(credentials)
                 access_token = await oauth2_client.get_access_token(self.rest_client)
                 headers["Authorization"] = f"Bearer {access_token}"
 
