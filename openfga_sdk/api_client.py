@@ -122,16 +122,18 @@ class ApiClient:
 
     async def close(self):
         try:
-            if self._oauth2_client is not None:
-                await self._oauth2_client.close()
+            try:
+                if self._oauth2_client is not None:
+                    await self._oauth2_client.close()
+            finally:
+                await self.rest_client.close()
         finally:
-            await self.rest_client.close()
-        if self._pool:
-            self._pool.close()
-            self._pool.join()
-            self._pool = None
-            if hasattr(atexit, "unregister"):
-                atexit.unregister(self.close)
+            if self._pool:
+                self._pool.close()
+                self._pool.join()
+                self._pool = None
+                if hasattr(atexit, "unregister"):
+                    atexit.unregister(self.close)
 
     @property
     def pool(self):
