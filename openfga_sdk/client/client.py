@@ -463,6 +463,8 @@ class OpenFgaClient:
         page_size = None
         continuation_token = None
         if options:
+            # Copy the options so the caller's dict is not modified
+            options = dict(options)
             if options.get("page_size"):
                 page_size = options.get("page_size")
                 options.pop("page_size")
