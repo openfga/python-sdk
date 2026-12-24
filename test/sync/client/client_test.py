@@ -850,6 +850,32 @@ class TestOpenFgaClient(IsolatedAsyncioTestCase):
             )
 
     @patch.object(rest.RESTClientObject, "request")
+    def test_read_does_not_modify_options(self, mock_request):
+        """Test case for reusing the same options for several read calls
+
+        The options are left unchanged, so every request is sent with the same values
+        """
+        mock_request.side_effect = [
+            mock_response('{"tuples": [], "continuation_token": ""}', 200),
+            mock_response('{"tuples": [], "continuation_token": ""}', 200),
+        ]
+        configuration = self.configuration
+        configuration.store_id = store_id
+        options = {"page_size": 10, "continuation_token": "token"}
+        with OpenFgaClient(configuration) as api_client:
+            for _ in range(2):
+                api_client.read(body=ReadRequestTupleKey(), options=options)
+                self.assertEqual(
+                    options, {"page_size": 10, "continuation_token": "token"}
+                )
+
+        self.assertEqual(mock_request.call_count, 2)
+        for call in mock_request.call_args_list:
+            self.assertEqual(
+                call.kwargs["body"], {"page_size": 10, "continuation_token": "token"}
+            )
+
+    @patch.object(rest.RESTClientObject, "request")
     def test_read_empty_options(self, mock_request):
         """Test case for read with empty options
 
