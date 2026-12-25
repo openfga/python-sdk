@@ -49,6 +49,7 @@ from openfga_sdk.constants import (
     CLIENT_METHOD_HEADER,
 )
 from openfga_sdk.exceptions import (
+    ApiException,
     AuthenticationError,
     FgaValidationException,
     UnauthorizedException,
@@ -70,6 +71,7 @@ from openfga_sdk.models.read_authorization_model_response import (
 )
 from openfga_sdk.models.read_request import ReadRequest
 from openfga_sdk.models.read_request_tuple_key import ReadRequestTupleKey
+from openfga_sdk.models.status import Status
 from openfga_sdk.models.streamed_list_objects_response import (
     StreamedListObjectsResponse,
 )
@@ -1048,6 +1050,16 @@ class OpenFgaClient:
             self._api.streamed_list_objects(body=req_body, **kwargs)
         ) as stream:
             for response in stream:
+                # The 200 status is already sent, so a later error arrives as a line.
+                if response and response.get("error"):
+                    error = response["error"]
+                    exception = ApiException(operation_name="streamed_list_objects")
+                    exception.parsed_exception = Status(
+                        code=error.get("code"),
+                        message=error.get("message"),
+                        details=error.get("details"),
+                    )
+                    raise exception
                 if response and "result" in response and "object" in response["result"]:
                     yield StreamedListObjectsResponse(response["result"]["object"])
 
