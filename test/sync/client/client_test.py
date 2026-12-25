@@ -26,6 +26,7 @@ from openfga_sdk.client.models.write_single_response import ClientWriteSingleRes
 from openfga_sdk.client.models.write_transaction_opts import WriteTransactionOpts
 from openfga_sdk.configuration import RetryParams
 from openfga_sdk.exceptions import (
+    ApiException,
     FgaValidationException,
     RateLimitExceededError,
     UnauthorizedException,
@@ -4607,6 +4608,35 @@ class TestSyncClientConfigurationHeaders(TestCase):
             stream.close()
 
             self.assertEqual(closed, [True])
+
+    @patch.object(OpenFgaApi, "streamed_list_objects")
+    def test_streamed_list_objects_raises_error_sent_in_stream(self, mock_stream):
+        """An error line raises after the objects received before it."""
+
+        def mock_gen():
+            yield {"result": {"object": "document:roadmap"}}
+            yield {"error": {"code": 4004, "message": "deadline exceeded"}}
+
+        mock_stream.return_value = mock_gen()
+
+        configuration = self.configuration
+        configuration.store_id = store_id
+        with OpenFgaClient(configuration) as api_client:
+            objects = []
+            with self.assertRaises(ApiException) as raised:
+                for response in api_client.streamed_list_objects(
+                    ClientListObjectsRequest(
+                        user="user:anne", relation="viewer", type="document"
+                    )
+                ):
+                    objects.append(response.object)
+
+            self.assertEqual(objects, ["document:roadmap"])
+            self.assertEqual(raised.exception.code, "4004")
+            self.assertEqual(
+                str(raised.exception),
+                "[streamed_list_objects] deadline exceeded (4004)",
+            )
 
     @patch.object(rest.RESTClientObject, "stream")
     def test_execute_streamed_api_request_empty_stream(self, mock_stream):
