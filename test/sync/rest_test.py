@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, call, patch
 
 import pytest
 
+from openfga_sdk.configuration import Configuration
 from openfga_sdk.exceptions import (
     ApiException,
     ForbiddenException,
@@ -169,6 +170,46 @@ def test_build_request_timeout():
     # We'll just confirm that the "timeout" object was set to 10.0
     # A deeper check might be verifying urllib3.Timeout, but this suffices.
     assert req_args["timeout"].total == 10.0
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize(
+    "configured_ms,request_seconds,expected_seconds",
+    [
+        (50, None, 0.05),
+        (100, None, 0.1),
+        (2000, None, 2.0),
+        (None, None, 300.0),
+        (50, 150, 150.0),
+        (50, 10.0, 10.0),
+        (50, 0.25, 0.25),
+        (50, (120, 150), (120, 150)),
+    ],
+)
+def test_rest_timeout_units(
+    streaming, configured_ms, request_seconds, expected_seconds
+):
+    client = RESTClientObject(
+        Configuration(api_url="http://example.invalid", timeout_millisec=configured_ms)
+    )
+    with patch.object(client.pool_manager, "request") as request:
+        request.return_value = MagicMock(status=200, data=b"{}", headers={})
+        request.return_value.stream.return_value = [b"{}\n"]
+        if streaming:
+            assert list(
+                client.stream(
+                    "GET", "http://example.invalid", _request_timeout=request_seconds
+                )
+            ) == [{}]
+        else:
+            client.request(
+                "GET", "http://example.invalid", _request_timeout=request_seconds
+            )
+        timeout = request.call_args.kwargs["timeout"]
+        if isinstance(expected_seconds, tuple):
+            assert (timeout.connect_timeout, timeout.read_timeout) == expected_seconds
+        else:
+            assert timeout.total == expected_seconds
 
 
 def test_handle_response_exception_success():
