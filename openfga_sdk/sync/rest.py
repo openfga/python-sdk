@@ -268,15 +268,13 @@ class RESTClientObject:
         timeout_val = _request_timeout or self._timeout_millisec
 
         if isinstance(timeout_val, float | int):
-            if timeout_val > 100:
+            # Only the configured default is in milliseconds. Per-request
+            # overrides, including connect/read pairs, are already in seconds.
+            if not _request_timeout:
                 timeout_val /= 1000
             timeout = urllib3.Timeout(total=timeout_val)
         elif isinstance(timeout_val, tuple) and len(timeout_val) == 2:
             connect_t, read_t = timeout_val
-            if connect_t > 100:
-                connect_t /= 1000
-            if read_t > 100:
-                read_t /= 1000
             timeout = urllib3.Timeout(connect=connect_t, read=read_t)
         else:
             timeout = urllib3.Timeout(total=None)  # fallback
