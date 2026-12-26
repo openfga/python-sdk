@@ -1,5 +1,6 @@
 import copy
 import http.client
+import logging
 
 from unittest.mock import Mock
 
@@ -248,6 +249,53 @@ class TestConfigurationLogging:
         assert configuration.debug
         configuration.debug = False
         assert not configuration.debug
+
+    def test_configuration_debug_skips_unchanged_logger_levels(
+        self, configuration, monkeypatch
+    ):
+        calls = []
+        original_set_level = logging.Logger.setLevel
+
+        def set_level(logger, level):
+            calls.append((logger.name, level))
+            return original_set_level(logger, level)
+
+        monkeypatch.setattr(logging.Logger, "setLevel", set_level)
+
+        configuration.debug = False
+        assert calls == []
+
+        configuration.debug = True
+        assert calls == [
+            ("openfga_sdk", logging.DEBUG),
+            ("urllib3", logging.DEBUG),
+        ]
+
+        calls.clear()
+        configuration.debug = True
+        assert calls == []
+
+        configuration.debug = False
+        assert calls == [
+            ("openfga_sdk", logging.WARNING),
+            ("urllib3", logging.WARNING),
+        ]
+
+    def test_configuration_deepcopy_skips_unchanged_logger_levels(
+        self, configuration, monkeypatch
+    ):
+        calls = []
+        original_set_level = logging.Logger.setLevel
+
+        def set_level(logger, level):
+            calls.append((logger.name, level))
+            return original_set_level(logger, level)
+
+        monkeypatch.setattr(logging.Logger, "setLevel", set_level)
+
+        copy.deepcopy(configuration)
+
+        assert calls == []
 
     def test_configuration_debug_does_not_enable_http_client_debugging(
         self, configuration
