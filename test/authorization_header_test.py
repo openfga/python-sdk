@@ -338,3 +338,66 @@ def test_sync_wire_headers(wire_server):
         )
         client.check(_check_request(), options={"headers": {"authorization": None}})
     assert received_auth == [["Bearer CALL"], ["Bearer MINE"], ["Bearer APITOKEN"]]
+
+
+@pytest.mark.asyncio
+async def test_async_update_params_for_auth_direct():
+    config = _client_credentials_config()
+    oauth2_client = OAuth2Client(config.credentials, config)
+    headers = {"authorization": "Bearer MINE"}
+    with patch.object(oauth2_client, "get_access_token") as mock_get:
+        async with ApiClient(config) as api_client:
+            assert (
+                await api_client.update_params_for_auth(
+                    headers, [], [], oauth2_client=oauth2_client
+                )
+                is None
+            )
+    assert headers == {"authorization": "Bearer MINE"}
+    mock_get.assert_not_called()
+
+    mock_oauth = AsyncMock()
+    mock_oauth.get_access_token = AsyncMock(return_value="SDK_OAUTH_TOKEN")
+    none_headers = {"authorization": None}
+    async with ApiClient(config) as api_client:
+        token = await api_client.update_params_for_auth(
+            none_headers, [], [], oauth2_client=mock_oauth
+        )
+    assert token == "SDK_OAUTH_TOKEN"
+    assert none_headers == {"Authorization": "Bearer SDK_OAUTH_TOKEN"}
+
+    none_cfg = Configuration(api_url=API_URL, credentials=Credentials(method="none"))
+    async with ApiClient(none_cfg) as api_client:
+        assert await api_client.update_params_for_auth(None, [], []) is None
+
+
+def test_sync_update_params_for_auth_direct():
+    config = _client_credentials_config()
+    oauth2_client = SyncOAuth2Client(config.credentials, config)
+    headers = {"authorization": "Bearer MINE"}
+    with (
+        patch.object(oauth2_client, "get_access_token") as mock_get,
+        SyncApiClient(config) as api_client,
+    ):
+        assert (
+            api_client.update_params_for_auth(
+                headers, [], [], oauth2_client=oauth2_client
+            )
+            is None
+        )
+    assert headers == {"authorization": "Bearer MINE"}
+    mock_get.assert_not_called()
+
+    mock_oauth = MagicMock()
+    mock_oauth.get_access_token = MagicMock(return_value="SDK_OAUTH_TOKEN")
+    none_headers = {"authorization": None}
+    with SyncApiClient(config) as api_client:
+        token = api_client.update_params_for_auth(
+            none_headers, [], [], oauth2_client=mock_oauth
+        )
+    assert token == "SDK_OAUTH_TOKEN"
+    assert none_headers == {"Authorization": "Bearer SDK_OAUTH_TOKEN"}
+
+    none_cfg = Configuration(api_url=API_URL, credentials=Credentials(method="none"))
+    with SyncApiClient(none_cfg) as api_client:
+        assert api_client.update_params_for_auth(None, [], []) is None
