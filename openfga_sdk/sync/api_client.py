@@ -176,7 +176,30 @@ class ApiClient:
         start = float(time.time())
 
         # header parameters
-        header_params = {**self.default_headers, **(header_params or {})}
+        if header_params:
+            has_auth_override = any(
+                key.lower() == "authorization" and value is not None
+                for key, value in header_params.items()
+            )
+            default_headers = (
+                {
+                    key: value
+                    for key, value in self.default_headers.items()
+                    if key.lower() != "authorization"
+                }
+                if has_auth_override
+                else self.default_headers
+            )
+            header_params = {
+                **default_headers,
+                **{
+                    key: value
+                    for key, value in header_params.items()
+                    if not (key.lower() == "authorization" and value is None)
+                },
+            }
+        else:
+            header_params = dict(self.default_headers)
         if self.cookie:
             header_params["Cookie"] = self.cookie
         if header_params:
@@ -921,7 +944,20 @@ class ApiClient:
         """
         access_token = None
         credentials = self.configuration.credentials
-        if credentials is not None:
+        if credentials is not None and not (
+            headers
+            and any(
+                key.lower() == "authorization" and value is not None
+                for key, value in headers.items()
+            )
+        ):
+            if credentials.method in ("api_token", "client_credentials") and headers:
+                for key in [
+                    k
+                    for k, v in headers.items()
+                    if k.lower() == "authorization" and v is None
+                ]:
+                    del headers[key]
             if credentials.method == "none":
                 pass
             if credentials.method == "api_token":
