@@ -120,3 +120,76 @@ def wire_server():
     server.shutdown()
     server.server_close()
     thread.join(timeout=5)
+
+
+async def _run_async_check(config, options=None):
+    token_requests = 0
+    sent_auth = []
+
+    async def handler(method, url, **kwargs):
+        nonlocal token_requests
+        if TOKEN_ISSUER in url:
+            token_requests += 1
+            return _make_response({"access_token": "SDK_TOKEN", "expires_in": 3600})
+        sent_auth.append(_auth_headers(kwargs["headers"]))
+        return _make_response({"allowed": True})
+
+    with patch.object(rest.RESTClientObject, "request", side_effect=handler):
+        async with OpenFgaClient(config) as client:
+            await client.check(_check_request(), options=options)
+    return sent_auth, token_requests
+
+
+def _run_sync_check(config, options=None):
+    token_requests = 0
+    sent_auth = []
+
+    def handler(method, url, **kwargs):
+        nonlocal token_requests
+        if TOKEN_ISSUER in url:
+            token_requests += 1
+            return _make_response({"access_token": "SDK_TOKEN", "expires_in": 3600})
+        sent_auth.append(_auth_headers(kwargs["headers"]))
+        return _make_response({"allowed": True})
+
+    with (
+        patch.object(sync_rest.RESTClientObject, "request", side_effect=handler),
+        SyncOpenFgaClient(config) as client,
+    ):
+        client.check(_check_request(), options=options)
+    return sent_auth, token_requests
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("header_name", HEADER_CASINGS)
+@pytest.mark.parametrize("via_config", [False, True])
+async def test_async_preserves_caller_authorization(header_name, via_config):
+    headers = {header_name: "Bearer MINE"}
+    opts = None if via_config else {"headers": headers}
+    cfg_headers = headers if via_config else None
+
+    sent, _ = await _run_async_check(_api_token_config(headers=cfg_headers), opts)
+    assert sent == [headers]
+
+    sent, tokens = await _run_async_check(
+        _client_credentials_config(headers=cfg_headers), opts
+    )
+    assert tokens == 0
+    assert sent == [headers]
+
+
+@pytest.mark.parametrize("header_name", HEADER_CASINGS)
+@pytest.mark.parametrize("via_config", [False, True])
+def test_sync_preserves_caller_authorization(header_name, via_config):
+    headers = {header_name: "Bearer MINE"}
+    opts = None if via_config else {"headers": headers}
+    cfg_headers = headers if via_config else None
+
+    sent, _ = _run_sync_check(_api_token_config(headers=cfg_headers), opts)
+    assert sent == [headers]
+
+    sent, tokens = _run_sync_check(
+        _client_credentials_config(headers=cfg_headers), opts
+    )
+    assert tokens == 0
+    assert sent == [headers]
