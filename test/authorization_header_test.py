@@ -193,3 +193,70 @@ def test_sync_preserves_caller_authorization(header_name, via_config):
     )
     assert tokens == 0
     assert sent == [headers]
+
+
+@pytest.mark.asyncio
+async def test_async_override_and_control():
+    sent, _ = await _run_async_check(
+        _api_token_config(headers={"Authorization": "Bearer CONFIG"}),
+        {"headers": {"authorization": "Bearer CALL"}},
+    )
+    assert sent == [{"authorization": "Bearer CALL"}]
+
+    sent, _ = await _run_async_check(
+        _api_token_config(), {"headers": {"X-Custom": "value"}}
+    )
+    assert sent == [{"Authorization": "Bearer APITOKEN"}]
+
+
+def test_sync_override_and_control():
+    sent, _ = _run_sync_check(
+        _api_token_config(headers={"Authorization": "Bearer CONFIG"}),
+        {"headers": {"authorization": "Bearer CALL"}},
+    )
+    assert sent == [{"authorization": "Bearer CALL"}]
+
+    sent, _ = _run_sync_check(_api_token_config(), {"headers": {"X-Custom": "value"}})
+    assert sent == [{"Authorization": "Bearer APITOKEN"}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("header_name", ["Authorization", "authorization"])
+async def test_async_401_caller_auth_keeps_cached_token(header_name):
+    token_requests, sent_auth = 0, []
+
+    async def handler(method, url, **kwargs):
+        nonlocal token_requests
+        if TOKEN_ISSUER in url:
+            token_requests += 1
+            return _make_response(
+                {"access_token": f"SDK_TOKEN_{token_requests}", "expires_in": 3600}
+            )
+        auth = _auth_headers(kwargs["headers"])
+        sent_auth.append(auth)
+        if any(v == "Bearer BAD_CALLER" for v in auth.values()):
+            raise UnauthorizedException(
+                http_resp=_make_response({"code": "invalid_claims"}, status=401)
+            )
+        return _make_response({"allowed": True})
+
+    with patch.object(rest.RESTClientObject, "request", side_effect=handler):
+        async with OpenFgaClient(_client_credentials_config()) as client:
+            clock = _Clock()
+            client._api._oauth2_client._clock = clock
+            client._api._oauth2_client._random = lambda: 0.0
+            await client.check(_check_request())
+            clock.advance(AGE_GUARD_SECONDS)
+            with pytest.raises(UnauthorizedException):
+                await client.check(
+                    _check_request(),
+                    options={"headers": {header_name: "Bearer BAD_CALLER"}},
+                )
+            await client.check(_check_request())
+
+    assert token_requests == 1
+    assert sent_auth == [
+        {"Authorization": "Bearer SDK_TOKEN_1"},
+        {header_name: "Bearer BAD_CALLER"},
+        {"Authorization": "Bearer SDK_TOKEN_1"},
+    ]
