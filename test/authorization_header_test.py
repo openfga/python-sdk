@@ -71,3 +71,52 @@ def _api_token_config(
 
 def _auth_headers(headers: dict[str, str]) -> dict[str, str]:
     return {k: v for k, v in headers.items() if k.lower() == "authorization"}
+
+
+def _client_credentials_config(
+    api_url: str = API_URL,
+    headers: dict[str, str] | None = None,
+) -> ClientConfiguration:
+    return ClientConfiguration(
+        api_url=api_url,
+        store_id=STORE_ID,
+        authorization_model_id=MODEL_ID,
+        credentials=Credentials(
+            method="client_credentials",
+            configuration=CredentialConfiguration(
+                api_issuer=TOKEN_ISSUER,
+                api_audience=f"{API_URL}/",
+                client_id="client-id",
+                client_secret="client-secret",
+            ),
+        ),
+        headers=headers,
+    )
+
+
+class _WireHandler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        self.server.received_auth.append(self.headers.get_all("Authorization") or [])
+        body = b'{"allowed":true}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def wire_server():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _WireHandler)
+    server.received_auth = []
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    prefix = API_URL[:7]
+    yield f"{prefix}127.0.0.1:{server.server_address[1]}", server.received_auth
+    server.shutdown()
+    server.server_close()
+    thread.join(timeout=5)
