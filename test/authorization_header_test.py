@@ -260,3 +260,81 @@ async def test_async_401_caller_auth_keeps_cached_token(header_name):
         {header_name: "Bearer BAD_CALLER"},
         {"Authorization": "Bearer SDK_TOKEN_1"},
     ]
+
+
+@pytest.mark.parametrize("header_name", ["Authorization", "authorization"])
+def test_sync_401_caller_auth_keeps_cached_token(header_name):
+    token_requests, sent_auth = 0, []
+
+    def handler(method, url, **kwargs):
+        nonlocal token_requests
+        if TOKEN_ISSUER in url:
+            token_requests += 1
+            return _make_response(
+                {"access_token": f"SDK_TOKEN_{token_requests}", "expires_in": 3600}
+            )
+        auth = _auth_headers(kwargs["headers"])
+        sent_auth.append(auth)
+        if any(v == "Bearer BAD_CALLER" for v in auth.values()):
+            raise UnauthorizedException(
+                http_resp=_make_response({"code": "invalid_claims"}, status=401)
+            )
+        return _make_response({"allowed": True})
+
+    with (
+        patch.object(sync_rest.RESTClientObject, "request", side_effect=handler),
+        SyncOpenFgaClient(_client_credentials_config()) as client,
+    ):
+        clock = _Clock()
+        client._api._oauth2_client._clock = clock
+        client._api._oauth2_client._random = lambda: 0.0
+        client.check(_check_request())
+        clock.advance(AGE_GUARD_SECONDS)
+        with pytest.raises(UnauthorizedException):
+            client.check(
+                _check_request(),
+                options={"headers": {header_name: "Bearer BAD_CALLER"}},
+            )
+        client.check(_check_request())
+
+    assert token_requests == 1
+    assert sent_auth == [
+        {"Authorization": "Bearer SDK_TOKEN_1"},
+        {header_name: "Bearer BAD_CALLER"},
+        {"Authorization": "Bearer SDK_TOKEN_1"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_async_wire_headers(wire_server):
+    url, received_auth = wire_server
+    async with OpenFgaClient(
+        _api_token_config(api_url=url, headers={"Authorization": "Bearer CONFIG"})
+    ) as client:
+        await client.check(
+            _check_request(), options={"headers": {"authorization": "Bearer CALL"}}
+        )
+    async with OpenFgaClient(_api_token_config(api_url=url)) as client:
+        await client.check(
+            _check_request(), options={"headers": {"Authorization": "Bearer MINE"}}
+        )
+        await client.check(
+            _check_request(), options={"headers": {"authorization": None}}
+        )
+    assert received_auth == [["Bearer CALL"], ["Bearer MINE"], ["Bearer APITOKEN"]]
+
+
+def test_sync_wire_headers(wire_server):
+    url, received_auth = wire_server
+    with SyncOpenFgaClient(
+        _api_token_config(api_url=url, headers={"Authorization": "Bearer CONFIG"})
+    ) as client:
+        client.check(
+            _check_request(), options={"headers": {"authorization": "Bearer CALL"}}
+        )
+    with SyncOpenFgaClient(_api_token_config(api_url=url)) as client:
+        client.check(
+            _check_request(), options={"headers": {"Authorization": "Bearer MINE"}}
+        )
+        client.check(_check_request(), options={"headers": {"authorization": None}})
+    assert received_auth == [["Bearer CALL"], ["Bearer MINE"], ["Bearer APITOKEN"]]
