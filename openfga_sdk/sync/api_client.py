@@ -177,17 +177,26 @@ class ApiClient:
 
         # header parameters
         if header_params:
-            non_null_headers = {
-                key: value for key, value in header_params.items() if value is not None
-            }
-            override_keys = {key.lower() for key in non_null_headers}
-            header_params = {
-                **{
+            has_auth_override = any(
+                key.lower() == "authorization" and value is not None
+                for key, value in header_params.items()
+            )
+            default_headers = (
+                {
                     key: value
                     for key, value in self.default_headers.items()
-                    if key.lower() not in override_keys
+                    if key.lower() != "authorization"
+                }
+                if has_auth_override
+                else self.default_headers
+            )
+            header_params = {
+                **default_headers,
+                **{
+                    key: value
+                    for key, value in header_params.items()
+                    if not (key.lower() == "authorization" and value is None)
                 },
-                **non_null_headers,
             }
         else:
             header_params = dict(self.default_headers)
