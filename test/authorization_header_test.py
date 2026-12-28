@@ -29,3 +29,45 @@ API_URL = "http://api.fga.example"
 TOKEN_ISSUER = "token.fga.example"
 AGE_GUARD_SECONDS = 300
 HEADER_CASINGS = ["Authorization", "authorization", "AUTHORIZATION", "AuThOrIzAtIoN"]
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self._now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+    def __call__(self) -> datetime:
+        return self._now
+
+    def advance(self, seconds: float) -> None:
+        self._now += timedelta(seconds=seconds)
+
+
+def _make_response(body: dict, status: int = 200) -> rest.RESTResponse:
+    headers = urllib3.response.HTTPHeaderDict({"content-type": "application/json"})
+    raw = json.dumps(body).encode()
+    obj = urllib3.HTTPResponse(raw, headers, status, preload_content=False)
+    return rest.RESTResponse(obj, obj.data)
+
+
+def _check_request() -> ClientCheckRequest:
+    return ClientCheckRequest(user="user:anne", relation="viewer", object="document:1")
+
+
+def _api_token_config(
+    api_url: str = API_URL,
+    headers: dict[str, str] | None = None,
+) -> ClientConfiguration:
+    return ClientConfiguration(
+        api_url=api_url,
+        store_id=STORE_ID,
+        authorization_model_id=MODEL_ID,
+        credentials=Credentials(
+            method="api_token",
+            configuration=CredentialConfiguration(api_token="APITOKEN"),
+        ),
+        headers=headers,
+    )
+
+
+def _auth_headers(headers: dict[str, str]) -> dict[str, str]:
+    return {k: v for k, v in headers.items() if k.lower() == "authorization"}
