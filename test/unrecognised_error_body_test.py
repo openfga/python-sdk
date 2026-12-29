@@ -31,7 +31,9 @@ ERROR_RESPONSES = [
         408, b'{"code":"timeout"}', "application/json", id="unmapped-408-json"
     ),
     pytest.param(413, b"Payload Too Large", "text/plain", id="unmapped-413-text"),
-    pytest.param(429, b"<html>Too Many Requests</html>", "text/html", id="mapped-429-html"),
+    pytest.param(
+        429, b"<html>Too Many Requests</html>", "text/html", id="mapped-429-html"
+    ),
     pytest.param(429, b"[]", "application/json", id="mapped-429-json-list"),
     pytest.param(404, b"<html>Not Found</html>", "text/html", id="mapped-404-html"),
     pytest.param(404, b"[]", "application/json", id="mapped-404-json-list"),
@@ -81,9 +83,10 @@ def assert_raw_api_exception(exc, status, body):
 @pytest.mark.parametrize("status,body,content_type", ERROR_RESPONSES)
 def test_sync_client_raises_api_exception(serve, status, body, content_type):
     url = serve(status, body, content_type)
-    with SyncApiClient(make_configuration(url)) as client, pytest.raises(
-        ApiException
-    ) as info:
+    with (
+        SyncApiClient(make_configuration(url)) as client,
+        pytest.raises(ApiException) as info,
+    ):
         client.call_api(
             "/stores",
             "GET",
@@ -99,9 +102,10 @@ def test_sync_client_parses_mapped_error(serve, status):
     body = b'{"code":"no_not_found_error","message":"rate limit"}'
     url = serve(status, body, "application/json")
 
-    with SyncApiClient(make_configuration(url)) as client, pytest.raises(
-        ApiException
-    ) as info:
+    with (
+        SyncApiClient(make_configuration(url)) as client,
+        pytest.raises(ApiException) as info,
+    ):
         client.call_api(
             "/stores",
             "GET",
