@@ -563,6 +563,8 @@ class ApiClient:
             parsed_body = json.loads(e.body)
         except ValueError:
             return
+        if not isinstance(parsed_body, dict):
+            return
         e.parsed_exception = self.__deserialize(parsed_body, response_type)
         e.body = None
 
