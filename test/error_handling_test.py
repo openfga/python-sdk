@@ -199,6 +199,35 @@ class TestEnhancedErrorHandling:
         error_str = str(exc)
         assert "[request-id:" not in error_str
 
+    def test_header_keeps_response_headers(self):
+        """Test that every header meant to be kept is read from the response."""
+        response = MockHTTPResponse(
+            429,
+            "Too Many Requests",
+            b"{}",
+            headers={
+                "X-RateLimit-Limit": "5",
+                "X-RateLimit-Remaining": "0",
+                "X-RateLimit-Reset": "1700000000",
+                "Fga-Request-Id": "req-123",
+                "Fga-Query-Duration-Ms": "12",
+                "Openfga-Authorization-Model-Id": "01H0GVCS1HCQM6SJRJ4A026FZ9",
+                "Retry-After": "7",
+                "Content-Type": "application/json",
+            },
+        )
+        exc = RateLimitExceededError(http_resp=response)
+
+        assert exc.header == {
+            "x-ratelimit-limit": "5",
+            "x-ratelimit-remaining": "0",
+            "x-ratelimit-reset": "1700000000",
+            "fga-request-id": "req-123",
+            "fga-query-duration-ms": "12",
+            "openfga-authorization-model-id": "01H0GVCS1HCQM6SJRJ4A026FZ9",
+            "retry-after": "7",
+        }
+
     def test_error_code_with_enum(self):
         """Test that error code property handles enum values."""
         response = MockHTTPResponse(400, "Bad Request", b"{}")
